@@ -33,6 +33,7 @@ Usage: build-app.sh --kind xcode|swiftpm --out DIR [--platform macos|ios] [--ver
   --version V      CFBundleShortVersionString / MARKETING_VERSION, e.g. 1.4.2 (max 3 integers)
   --build N        CFBundleVersion / CURRENT_PROJECT_VERSION, e.g. 142 (must increase every release)
   --universal      arm64 + x86_64; every Mach-O in the bundle is checked for both slices (macOS)
+  --source PATH    xcode: the .xcworkspace or .xcodeproj to build; overrides WORKSPACE/PROJECT
   -h, --help       this text
 
 Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./release.env):
@@ -69,7 +70,7 @@ iOS: <Name>.ipa instead of the .app.
 EOF
 }
 
-KIND="" OUT="" VERSION="" BUILD="" UNIVERSAL=0 PLATFORM=macos
+KIND="" OUT="" VERSION="" BUILD="" UNIVERSAL=0 PLATFORM=macos SOURCE=""
 need_val() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -78,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --version)   need_val "$@"; VERSION="$2"; shift 2 ;;
     --build)     need_val "$@"; BUILD="$2"; shift 2 ;;
     --platform)  need_val "$@"; PLATFORM="$2"; shift 2 ;;
+    --source)    need_val "$@"; SOURCE="$2"; shift 2 ;;
     --universal) UNIVERSAL=1; shift ;;
     -h|--help)   usage; exit 0 ;;
     *)           die "unknown argument: $1 (see --help)" ;;
@@ -85,6 +87,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 load_env "${RELEASE_ENV:-release.env}"
+# --source wins over PROJECT/WORKSPACE from the environment or release.env (prepare-ios.sh prints it).
+case "$SOURCE" in
+  "") ;;
+  *.xcworkspace|*.xcworkspace/) WORKSPACE="$SOURCE"; PROJECT="" ;;
+  *.xcodeproj|*.xcodeproj/)     PROJECT="$SOURCE"; WORKSPACE="" ;;
+  *) die "--source must be an .xcworkspace or .xcodeproj: $SOURCE" ;;
+esac
 
 case "$KIND" in xcode|swiftpm) ;; "") die "--kind is required (xcode|swiftpm)" ;; *) die "bad --kind: $KIND" ;; esac
 [[ -n "$OUT" ]] || die "--out is required"
@@ -178,8 +187,8 @@ check_versions() {
   got_b="$(plist_get "$info" CFBundleVersion)"
   got_id="$(plist_get "$info" CFBundleIdentifier)"
   [[ -n "$got_v" && -n "$got_b" ]] || die "built app lacks CFBundleShortVersionString/CFBundleVersion"
-  [[ -z "$VERSION" || "$got_v" == "$VERSION" ]] || die "built CFBundleShortVersionString is '$got_v', expected '$VERSION' (Info.plist must use \$(MARKETING_VERSION), not a literal)"
-  [[ -z "$BUILD" || "$got_b" == "$BUILD" ]] || die "built CFBundleVersion is '$got_b', expected '$BUILD' (Info.plist must use \$(CURRENT_PROJECT_VERSION), not a literal)"
+  [[ -z "$VERSION" || "$got_v" == "$VERSION" ]] || die "built CFBundleShortVersionString is '$got_v', expected '$VERSION' (Info.plist must use \$(MARKETING_VERSION), not a literal; Expo: prepare-ios.sh --stack expo --version)"
+  [[ -z "$BUILD" || "$got_b" == "$BUILD" ]] || die "built CFBundleVersion is '$got_b', expected '$BUILD' (Info.plist must use \$(CURRENT_PROJECT_VERSION), not a literal; Expo: prepare-ios.sh --stack expo --build)"
   [[ "$got_v" =~ $VERSION_RE ]] || die "built CFBundleShortVersionString '$got_v' is not at most three period-separated integers"
   [[ -z "${BUNDLE_ID:-}" || "$got_id" == "$BUNDLE_ID" ]] || die "built CFBundleIdentifier is '$got_id', expected '$BUNDLE_ID'"
   REPLY="$got_v ($got_b) $got_id"
@@ -215,11 +224,23 @@ verify_ipa() {
   out="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed for $(basename "$app")"
   contains "$out" "Authority=Apple Distribution" || contains "$out" "Authority=iPhone Distribution" \
     || die "$(basename "$app") is not signed for distribution (Apple Distribution); check the export signing"
-  ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
+  ents="$(codesign -d --entitlements - --xml "$app" 2>&1)" || { printf '%s\n' "$ents" >&2; die "cannot read the entitlements of $(basename "$app")"; }
   if [[ "$ents" =~ $re ]]; then
     die "$(basename "$app") carries get-task-allow=true (a development profile); export with an App Store profile"
   fi
   ok "$(basename "$ipa") $REPLY"
+}
+
+# xcode_auth — XC_AUTH=(-allowProvisioningUpdates [App Store Connect API key flags]) for automatic signing.
+# xcodebuild needs the key id, issuer and .p8 together; an incomplete set is not passed (Xcode then
+# falls back to its signed-in account), and that is said out loud instead of happening silently.
+xcode_auth() {
+  XC_AUTH=(-allowProvisioningUpdates)
+  if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
+    XC_AUTH+=(-authenticationKeyPath "$NOTARY_KEY_PATH" -authenticationKeyID "$NOTARY_KEY_ID" -authenticationKeyIssuerID "$NOTARY_ISSUER")
+  elif [[ -n "${NOTARY_KEY_PATH:-}${NOTARY_KEY_ID:-}" ]]; then
+    warn "API key not passed to xcodebuild: it needs NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER (a team key); using Xcode's signed-in account"
+  fi
 }
 
 # xcode_source — XC_SRC=(-project P | -workspace W) from PROJECT or WORKSPACE (exactly one).
@@ -236,7 +257,7 @@ xcode_source() {
 add_profiles() {
   local opts="$1" pair pairs=()
   [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]] || return 0
-  "$PB" -c "Add :provisioningProfiles dict" "$opts" 2>/dev/null || true
+  if ! "$PB" -c "Print :provisioningProfiles" "$opts" >/dev/null 2>&1; then "$PB" -c "Add :provisioningProfiles dict" "$opts"; fi
   IFS=';' read -r -a pairs <<<"$EXPORT_PROVISIONING_PROFILES"
   for pair in ${pairs[@]+"${pairs[@]}"}; do
     [[ "$pair" == *=* ]] || die "EXPORT_PROVISIONING_PROFILES: expected bundleid=profile, got: $pair"
@@ -282,10 +303,7 @@ build_xcode() {
     style=manual
   else
     style=automatic
-    auth=(-allowProvisioningUpdates)
-    if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
-      auth+=(-authenticationKeyPath "$NOTARY_KEY_PATH" -authenticationKeyID "$NOTARY_KEY_ID" -authenticationKeyIssuerID "$NOTARY_ISSUER")
-    fi
+    xcode_auth; auth=("${XC_AUTH[@]}")
     log "SIGN_IDENTITY unset: automatic signing for team $TEAM_ID"
   fi
 
@@ -354,10 +372,7 @@ build_ios() {
     style=manual
   else
     style=automatic
-    auth=(-allowProvisioningUpdates)
-    if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
-      auth+=(-authenticationKeyPath "$NOTARY_KEY_PATH" -authenticationKeyID "$NOTARY_KEY_ID" -authenticationKeyIssuerID "$NOTARY_ISSUER")
-    fi
+    xcode_auth; auth=("${XC_AUTH[@]}")
     log "EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $TEAM_ID"
   fi
 
@@ -379,7 +394,7 @@ build_ios() {
   "$PB" -c "Set :teamID \"$TEAM_ID\"" "$opts"
   "$PB" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
-    "$PB" -c "Add :signingCertificate string ${DISTRIBUTION_IDENTITY:-Apple Distribution}" "$opts"
+    plist_set "$opts" signingCertificate string "${DISTRIBUTION_IDENTITY:-Apple Distribution}"
     add_profiles "$opts"
   fi
   plutil -lint "$opts" >/dev/null || die "generated $opts is not a valid plist"
@@ -390,6 +405,7 @@ build_ios() {
   ipas=("$exportdir"/*.ipa)
   [[ ${#ipas[@]} -eq 1 && -f "${ipas[0]}" ]] || die "expected exactly one .ipa in $exportdir"
   name="$(basename "${ipas[0]}" .ipa)"
+  [[ -z "${APP_NAME:-}" || "$name" == "$APP_NAME" ]] || die "exported $name.ipa, but APP_NAME=$APP_NAME"
   ipa="$OUT/$name.ipa"
   rm -f "$ipa"
   mv "${ipas[0]}" "$ipa"

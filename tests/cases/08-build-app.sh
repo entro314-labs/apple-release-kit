@@ -137,3 +137,13 @@ check "ios with --universal refused"
 run env "${IOS_ENV[@]}" STUB_ARCHIVE_ERROR="Communication with Apple failed: Your team has no devices from which to generate a provisioning profile." "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-nodev"
 [[ $RC == 1 && "$ERR" == *"needs one registered device"* && "$ERR" == *"EXPORT_PROVISIONING_PROFILES"* ]]
 check "ios: automatic signing without registered devices explains both ways out"
+rm -f "$XA"
+run env "${IOS_ENV[@]}" WORKSPACE="$D/none.xcworkspace" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --source "$D/Fake.xcodeproj" --out "$D/ios-src"
+[[ $RC == 0 ]] && has_arg "$XA" -project && has_arg "$XA" "$D/Fake.xcodeproj" && ! has_arg "$XA" -workspace
+check "--source overrides WORKSPACE/PROJECT from the environment"
+run env "${IOS_ENV[@]}" NOTARY_KEY_ID=ABC123 NOTARY_KEY_PATH="$D/AuthKey_ABC123.p8" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-halfkey"
+[[ $RC == 0 && "$ERR" == *"API key not passed to xcodebuild"* ]] && ! has_arg "$XA" -authenticationKeyID
+check "an API key without issuer: not passed, and said so"
+run env "${IOS_ENV[@]}" APP_NAME=Other "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-name"
+[[ $RC == 1 && "$ERR" == *"but APP_NAME=Other"* ]]
+check "ios: APP_NAME checked against the exported .ipa"

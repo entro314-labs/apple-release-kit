@@ -16,9 +16,9 @@
 #   xcode         pod install when DIR has a Podfile; prints WORKSPACE or PROJECT when set, else
 #                 the single *.xcworkspace (or, with none, the single *.xcodeproj) in DIR.
 #
-# JavaScript dependencies must already be installed (npx --no-install never downloads a tool).
+# JavaScript dependencies must already be installed (npx --no never downloads a tool).
 # Runs CI=1, so Expo refuses to prompt. Prints the project/workspace path as the last line on stdout;
-# set WORKSPACE (for *.xcworkspace) or PROJECT (for *.xcodeproj) from it for build-app.sh.
+# pass it to build-app.sh --source. WORKSPACE/PROJECT (environment or release.env) are relative to --dir.
 # Bash 3.2 compatible (macOS /bin/bash).
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -26,7 +26,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 PB=/usr/libexec/PlistBuddy
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 STACK="" DIR="." VERSION="" BUILD=""
 need_val() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"; }
@@ -47,6 +47,7 @@ case "$STACK" in
 esac
 [[ -d "$DIR" ]] || die "--dir not found: $DIR"
 DIR="$(cd "$DIR" && pwd)"
+load_env "${RELEASE_ENV:-release.env}"
 if [[ "$STACK" != expo && ( -n "$VERSION" || -n "$BUILD" ) ]]; then
   die "--version/--build are for --stack expo only; pass them to build-app.sh (MARKETING_VERSION/CURRENT_PROJECT_VERSION)"
 fi
@@ -55,7 +56,7 @@ export CI=1
 # js_tool NAME ARGS... — the project's own copy of a JavaScript CLI, never a download.
 js_tool() {
   need_cmd npx
-  (cd "$DIR" && npx --no-install "$@" >&2) || die "'$*' failed in $DIR (are the JavaScript dependencies installed?)"
+  (cd "$DIR" && npx --no "$@" >&2) || die "'$*' failed in $DIR (are the JavaScript dependencies installed?)"
 }
 
 # pods DIR — pod install in DIR, through Bundler when the project pins CocoaPods in a Gemfile.
@@ -107,6 +108,8 @@ case "$STACK" in
     if [[ -f "$DIR/Podfile" ]]; then pods "$DIR"; fi
     if [[ -n "${WORKSPACE:-}" ]]; then out="$WORKSPACE"
     elif [[ -n "${PROJECT:-}" ]]; then out="$PROJECT"
+    else out=""; fi
+    if [[ -n "$out" ]]; then [[ "$out" == /* ]] || out="$DIR/$out"
     elif ls -d "$DIR"/*.xcworkspace >/dev/null 2>&1; then out="$(single "$DIR" '*.xcworkspace')"
     else out="$(single "$DIR" '*.xcodeproj')"; fi
     [[ -d "$out" ]] || die "not found: $out"
