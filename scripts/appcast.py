@@ -152,7 +152,7 @@ def md_inline(s):
     s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
     s = re.sub(r"(?<![*\w])\*([^*]+)\*(?![*\w])", r"<em>\1</em>", s)
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
-               lambda m: '<a href="%s">%s</a>' % (html.escape(m.group(2), quote=True), m.group(1)), s)
+               lambda m: '<a href="%s">%s</a>' % (html.escape(html.unescape(m.group(2)), quote=True), m.group(1)), s)
     return s
 
 

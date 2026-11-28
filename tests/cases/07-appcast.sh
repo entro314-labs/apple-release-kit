@@ -48,3 +48,9 @@ printf '<rss><channel><item>' > "$D/broken.xml"
 run "${AC[@]}" check --appcast "$D/broken.xml"
 [[ $RC != 0 ]]
 check "malformed XML: check fails"
+printf -- '- See [the docs](https://a.example.com/?b=1&c=2) for details\n' > "$D/links.md"
+run "${AC[@]}" insert --appcast "$D/links.xml" --version 1.0.0 --build 10 --url "$URL/App-1.0.0.dmg" --signature "$SIG" --length 1000 --min-os 12.0 --notes-file "$D/links.md"
+# The notes are HTML inside CDATA: "&" in a URL must appear once-escaped, as &amp;. The bug escaped
+# the URL a second time (&amp;amp;), which breaks the link.
+[[ $RC == 0 ]] && grep -q 'href="https://a.example.com/?b=1&amp;c=2"' "$D/links.xml" && ! grep -q '&amp;amp;' "$D/links.xml"
+check "release-note links are HTML-escaped once"
