@@ -79,17 +79,17 @@ hdiutil create -srcfolder "$STAGE" -volname "$VOL" -fs HFS+ -format UDRW -size $
 hdiutil attach -readwrite -noverify -noautoopen "$WORK/rw.dmg"       # NOT -nobrowse when Finder must lay it out
 osascript templates/dmg-layout.applescript "$VOL" "$NAME.app" 200 120 560 400 128 13 140 200 420 200 background.tiff
 # wait until /Volumes/$VOL/.DS_Store contains "backgroundImageAlias" (see 3.3)
-cp volume.icns "/Volumes/$VOL/.VolumeIcon.icns" && SetFile -a C "/Volumes/$VOL"
+cp volume.icns "/Volumes/$VOL/.VolumeIcon.icns"   # then set kHasCustomIcon (below)
 rm -rf "/Volumes/$VOL/.fseventsd"
 hdiutil detach "/Volumes/$VOL"                                       # retry on "Resource busy"
-hdiutil convert "$WORK/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$OUT"
+hdiutil convert "$WORK/rw.dmg" -format ULFO -o "$OUT"
 hdiutil udifrez -xml eula-resources.xml '' "$OUT"                    # optional licence, BEFORE signing
 codesign --force --sign "Developer ID Application: Example Corp (TEAMID)" --timestamp "$OUT"
 hdiutil verify "$OUT"
 ```
 
 Minimal image (no layout, still drag-to-install): stage as above, then
-`hdiutil create -srcfolder "$STAGE" -volname "$VOL" -fs HFS+ -format UDZO -ov "$OUT"`.
+`hdiutil create -srcfolder "$STAGE" -volname "$VOL" -fs HFS+ -format ULFO -ov "$OUT"`.
 Never `-srcfolder Example.app` directly: the volume gets no `Applications` link.
 
 ### 3.3 Finder layout (AppleScript)
@@ -134,11 +134,12 @@ tiffutil -info background.tiff | grep -E 'Image Width|Resolution'               
 
 ### 3.5 Volume icon
 
-Copy `.VolumeIcon.icns` to the volume root **after** the Finder step, then `SetFile -a C "/Volumes/$VOL"`
-(sets kHasCustomIcon). On macOS 27.3 the Finder step dropped a pre-staged icon file, and Finder rewrites the
+Copy `.VolumeIcon.icns` to the volume root **after** the Finder step, then set kHasCustomIcon: bit `0x04`
+of byte 8 in the root's 32-byte FinderInfo, written with `xattr -wx com.apple.FinderInfo HEX "/Volumes/$VOL"`
+(`make-dmg.sh` reads the existing bytes and sets only that bit). On macOS 27.3 the Finder step dropped a pre-staged icon file, and Finder rewrites the
 root's Finder info while laying out; copying afterwards works either way.
 Check: `xattr -px com.apple.FinderInfo "/Volumes/$VOL"`; byte 8 must have bit `0x04` (`04`).
-`SetFile` ships with the Xcode Command Line Tools.
+`SetFile -a C` did the same and is deprecated (Command Line Tools only).
 
 ### 3.6 Licence (EULA)
 
@@ -167,7 +168,7 @@ hdiutil udifderez -xml Example.dmg | grep -c '<key>LPic</key>'
 
 | Choice | Default | Alternatives |
 |---|---|---|
-| Format | `UDZO` + `-imagekey zlib-level=9` (opens on every supported macOS; hdiutil's default level is 1) | `ULFO` (LZFSE, OS X 10.11+), `ULMO` (LZMA, macOS 10.15+): smaller, newer OS only |
+| Format | `ULFO` (LZFSE, OS X 10.11+): smaller and faster to open; what `make-dmg.sh` writes | `UDZO` + `-imagekey zlib-level=9` for OS X before 10.11 (hdiutil's default level is 1); `ULMO` (LZMA, macOS 10.15+): smallest, slowest |
 | Filesystem | `-fs HFS+` | APFS images do not mount before 10.13 and gain nothing for a read-only installer |
 | Size of the RW image | `du -sk` of the staging dir + 20 % + 16 MB | A fixed `-size 50m` breaks with "No space left on device" once the app grows |
 
@@ -379,7 +380,7 @@ gh release create v1.2.3 --repo OWNER/REPO --target main --title "Example 1.2.3"
 | Icons in default grid / no background on users' Macs | Options set on a first-open window, or detached before `.DS_Store` was complete | Open/close once before styling; wait for `backgroundImageAlias` in `.DS_Store` |
 | Background blurry on Retina | No 2x representation | `tiffutil -cathidpicheck bg.png bg@2x.png` |
 | Bottom of background cut off | Bounds include the title bar | Add ~30 pt to the window height or keep that strip empty |
-| Volume icon missing | Icon staged before the Finder step, or flag not set | Copy after layout; `SetFile -a C /Volumes/Example` |
+| Volume icon missing | Icon staged before the Finder step, or flag not set | Copy after layout, then set kHasCustomIcon in the root's FinderInfo (`make-dmg.sh` does; `SetFile -a C` is deprecated) |
 | `stapler staple` "Error 65" / "could not validate ticket" | This exact file was never notarized (e.g. DMG rebuilt after submission) | Submit this file; wait for Accepted; staple |
 | Notarization Invalid for the DMG | Problem in the app inside (hardened runtime, timestamp, nested code signed by someone else) | `notarytool log <id>`; fix signing (`scripts/sign.sh`), rebuild, resubmit. Same bytes never pass on resubmission |
 | "The executable does not have the hardened runtime enabled" | Signed without `--options runtime` | Re-sign inside-out with `--options runtime` |

@@ -233,7 +233,7 @@ Notes:
 | `bundle format is ambiguous (could be app or framework)` after unzip | `zip -r` followed symlinks and flattened framework `Versions/Current` | `ditto -c -k --sequesterRsrc --keepParent App.app App.zip` (or `zip -r -y`) |
 | `__MACOSX` folder in the archive | Built with Finder/zip | Use `ditto` |
 | `hdiutil verify: unable to recognize … (Resource temporarily unavailable)` right after `hdiutil create` | The image is still attached (EAGAIN). This is **not** corruption, and it happens intermittently | `hdiutil info \| grep -A3 "$PWD/dist"`, then `hdiutil detach /dev/diskN` (`-force` if needed). Retry verify after a short wait for DiskArbitration. Diagnose before rebuilding anything |
-| `file App.dmg` says "zlib compressed data" | Normal for UDZO images | Not a corruption signal: use `hdiutil verify` / `hdiutil imageinfo` |
+| `file App.dmg` says "zlib compressed data" (or just "data") | Normal for compressed (UDZO, ULFO) images | Not a corruption signal: use `hdiutil verify` / `hdiutil imageinfo` |
 | `hdiutil verify` fails on a detached image | Truncated/incomplete image (build failed mid-way, app incomplete when packaged) | Delete it, confirm the app verifies and is Developer ID-signed, rebuild the DMG |
 | create-dmg exits 64 | Finder AppleScript step failed (no GUI session / Automation permission) | Run in a GUI session, or use `--skip-jenkins` / `--sandbox-safe` headless flags; or build a plain `hdiutil create -format UDZO` image |
 | create-dmg exits 0 but the layout is plain | No background given (normal) | Pass `--background`; note npm "create-dmg" is a different tool |

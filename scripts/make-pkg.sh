@@ -2,7 +2,7 @@
 # make-pkg.sh: build a signed installer package (product archive) that installs an app into /Applications.
 #
 #   stage app -> pkgbuild --analyze (component plist, BundleIsRelocatable=false)
-#   -> pkgbuild component -> productbuild --synthesize (distribution, hostArchitectures)
+#   -> pkgbuild component -> productbuild --synthesize --product (hostArchitectures, minimum macOS)
 #   -> productbuild --distribution --sign INSTALLER_ID --timestamp
 #   -> verify: pkgutil --check-signature, expand the payload and check the app inside.
 # It never notarizes: submit the finished pkg with scripts/notarize.sh, which staples it.
@@ -135,18 +135,19 @@ out="$(pkgbuild --root "$ROOT" --component-plist "$WORK/component.plist" --ident
   || die "pkgbuild failed: $out"
 
 # ---------------------------------------------------------------- 3. product archive
-out="$(productbuild --synthesize --package "$WORK/pkgs/component.pkg" "$WORK/distribution.xml" 2>&1)" \
-  || die "productbuild --synthesize failed: $out"
-dist="$(cat "$WORK/distribution.xml")"
-# Without hostArchitectures listing arm64, Installer on Apple Silicon asks for Rosetta.
-if ! contains "$dist" "hostArchitectures="; then
-  archs="$(lipo -archs "$APP/Contents/MacOS/$(plist_get "$PLIST" CFBundleExecutable)" 2>&1)" \
-    || die "cannot read the app's architectures: $archs"
-  archs="$(tr ' ' ',' <<<"$archs")"
-  sed -i '' "s|<options |<options hostArchitectures=\"$archs\" |" "$WORK/distribution.xml"
-  contains "$(cat "$WORK/distribution.xml")" "hostArchitectures=" \
-    || die "could not add hostArchitectures to the distribution"
+# Pre-install requirements: the app's architectures (without hostArchitectures listing arm64,
+# Installer on Apple Silicon asks for Rosetta) and its minimum macOS, as productbuild writes them.
+archs="$(lipo -archs "$APP/Contents/MacOS/$(plist_get "$PLIST" CFBundleExecutable)" 2>&1)" \
+  || die "cannot read the app's architectures: $archs"
+min_os="$(plist_get "$PLIST" LSMinimumSystemVersion)"
+"$PLISTBUDDY" -c "Add :arch array" "$WORK/requirements.plist" >/dev/null
+for a in $archs; do "$PLISTBUDDY" -c "Add :arch: string $a" "$WORK/requirements.plist"; done
+if [[ -n "$min_os" ]]; then
+  "$PLISTBUDDY" -c "Add :os array" -c "Add :os: string $min_os" "$WORK/requirements.plist"
 fi
+out="$(productbuild --synthesize --product "$WORK/requirements.plist" --package "$WORK/pkgs/component.pkg" \
+  "$WORK/distribution.xml" 2>&1)" || die "productbuild --synthesize failed: $out"
+contains "$(cat "$WORK/distribution.xml")" "hostArchitectures=" || die "the synthesized distribution has no hostArchitectures"
 
 build_args=(--distribution "$WORK/distribution.xml" --package-path "$WORK/pkgs" --version "$VERSION")
 (( UNSIGNED )) || build_args+=(--sign "$IDENTITY" --timestamp)
@@ -165,6 +166,9 @@ else
 fi
 out="$(pkgutil --expand-full "$WORK/product.pkg" "$WORK/expanded" 2>&1)" || die "pkgutil --expand-full failed: $out"
 contains "$(cat "$WORK/expanded/Distribution")" "hostArchitectures=" || fails+=("Distribution lacks hostArchitectures")
+if [[ -n "$min_os" ]] && ! contains "$(cat "$WORK/expanded/Distribution")" "<os-version min=\"$min_os\""; then
+  fails+=("Distribution does not require macOS $min_os")
+fi
 payload_app="$WORK/expanded/component.pkg/Payload/$APP_ITEM"
 if [[ -d "$payload_app" ]]; then
   out="$(codesign --verify --deep --strict "$payload_app" 2>&1)" || fails+=("app in payload does not verify: $out")

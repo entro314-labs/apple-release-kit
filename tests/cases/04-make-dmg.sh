@@ -10,8 +10,8 @@ check "plain DMG: exit 0, path printed last"
 [[ "$ERR" == *"no stapled ticket (--allow-unstapled)"* ]]
 check "warns that the app is unstapled"
 fmt="$(hdiutil imageinfo -plist "$DMG" 2>/dev/null | plutil -extract Format raw -o - - 2>/dev/null)"
-[[ "$fmt" == UDZO ]] && hdiutil verify -quiet "$DMG" >/dev/null 2>&1
-check "image is UDZO and verifies"
+[[ "$fmt" == ULFO ]] && hdiutil verify -quiet "$DMG" >/dev/null 2>&1
+check "image is ULFO (lzfse) and verifies"
 mnt="$ROOT/mnt-dmg"; mkdir -p "$mnt"
 if hdiutil attach -quiet -readonly -nobrowse -noverify -mountpoint "$mnt" "$DMG" </dev/null; then
   /usr/bin/codesign --verify --deep --strict "$mnt/TestApp.app" 2>/dev/null && \
@@ -42,3 +42,7 @@ mkdir -p "$STAPP/Contents/Helpers"; printf '#!/bin/sh\necho hi\n' > "$STAPP/Cont
 run "$SH" "$SCRIPTS/make-dmg.sh" --app "$STAPP" --out "$D/scripted.dmg" --layout plain --allow-unstapled
 [[ $RC == 0 && -f "$D/scripted.dmg" ]]
 check "app with a signed helper script: its xattr-held signature survives staging"
+ICNS=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns
+run "$SH" "$SCRIPTS/make-dmg.sh" --app "$APP" --out "$D/icon.dmg" --volname "Icon Test" --layout plain --allow-unstapled --volicon "$ICNS"
+[[ $RC == 0 && -f "$D/icon.dmg" && "$ERR" != *SetFile* ]]
+check "volume icon without SetFile: the image passes make-dmg's own custom-icon check"

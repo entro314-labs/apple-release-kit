@@ -4,7 +4,7 @@
 # One pipeline for both layouts:
 #   stage (app copy, /Applications link, .background, .VolumeIcon.icns)
 #   -> hdiutil create UDRW (HFS+) -> attach -> [Finder layout] -> volume-icon flag -> detach
-#   -> convert UDZO -> [EULA resources] -> [codesign the DMG] -> hdiutil verify
+#   -> convert ULFO (lzfse) -> [EULA resources] -> [codesign the DMG] -> hdiutil verify
 #   -> mount read-only and check what users get (app signature, CDHash, stapled ticket)
 #   -> move into place.
 # It never notarizes: submit the finished DMG with scripts/notarize.sh, which staples it.
@@ -19,7 +19,7 @@ usage() {
   cat <<'EOF'
 Usage: make-dmg.sh --app PATH.app --out FILE.dmg [options]
 
-Builds a compressed (UDZO, HFS+) drag-to-install disk image from an app that is
+Builds a compressed (ULFO/lzfse, HFS+) drag-to-install disk image from an app that is
 already signed, notarized and stapled. Does not notarize the DMG: run
 scripts/notarize.sh on the result. Prints the DMG path as the last stdout line.
 
@@ -97,7 +97,6 @@ VOLNAME="${VOLNAME:-${APP_ITEM%.app}}"
 
 need_cmd hdiutil ditto codesign xattr xcrun "$PLISTBUDDY"
 if [[ "$LAYOUT" == finder ]]; then need_cmd osascript; fi
-if [[ -n "$VOLICON" ]]; then need_cmd SetFile; fi
 if [[ -n "$EULA" ]]; then need_cmd iconv perl base64 plutil; fi
 if [[ -n "$BACKGROUND" ]]; then need_cmd sips; fi
 
@@ -195,6 +194,16 @@ layout_written() {
   [[ -z "$BG_NAME" ]] || grep -aq backgroundImageAlias "$MNT/.DS_Store"
 }
 
+# set_custom_icon_flag PATH: set kHasCustomIcon (FinderInfo byte 8, bit 0x04) in PATH's 32-byte
+# FinderInfo, keeping the other bytes. This is what the deprecated "SetFile -a C" did.
+set_custom_icon_flag() {
+  local hex
+  hex="$(xattr -px com.apple.FinderInfo "$1" 2>/dev/null | tr -d ' \n')" || hex=""
+  [[ ${#hex} -eq 64 ]] || hex="$(printf '0%.0s' {1..64})"
+  hex="${hex:0:16}$(printf '%02X' $(( 0x${hex:16:2} | 4 )))${hex:18}"
+  xattr -wx com.apple.FinderInfo "$hex" "$1" || die "could not set the custom-icon flag on $1"
+}
+
 # custom_icon_flag PATH: 0 when kHasCustomIcon (FinderInfo byte 8, bit 0x04) is set.
 custom_icon_flag() {
   local hex
@@ -288,14 +297,15 @@ if [[ -n "$VOLICON" ]]; then
   # Copy and flag after Finder has run: the Finder step drops a pre-staged .VolumeIcon.icns
   # and rewrites the root's Finder info.
   cp "$VOLICON" "$MNT/.VolumeIcon.icns"
-  SetFile -a C "$MNT" || die "SetFile could not set the custom-icon flag on $MNT"
+  set_custom_icon_flag "$MNT"
 fi
 rm -rf "$MNT/.fseventsd" "$MNT/.Trashes"
 detach_image
 
 # ---------------------------------------------------------------- 4. compress, EULA, sign
-log "converting to UDZO"
-hdi /dev/null convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$FINAL" || die "hdiutil convert failed: $HDI_ERR"
+# ULFO (lzfse): smaller and faster to open than UDZO (zlib); readable on macOS 10.11 and later.
+log "converting to ULFO"
+hdi /dev/null convert "$RW" -format ULFO -o "$FINAL" || die "hdiutil convert failed: $HDI_ERR"
 
 if [[ -n "$EULA" ]]; then
   # Classic Carbon resources, embedded with udifrez (deprecated on macOS 27, still working):

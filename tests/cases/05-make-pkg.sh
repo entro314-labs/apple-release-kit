@@ -14,6 +14,8 @@ rm -rf "$D/x"
 if pkgutil --expand-full "$PKG" "$D/x" >/dev/null 2>&1; then
   grep -Eq 'hostArchitectures="(arm64,x86_64|x86_64,arm64)"' "$D/x/Distribution"
   check "Distribution lists both host architectures"
+  grep -q '<os-version min="12.0"/>' "$D/x/Distribution"
+  check "Distribution requires the app's LSMinimumSystemVersion (productbuild --product)"
   grep -q "install-location=\"/Applications\"" "$D/x/component.pkg/PackageInfo" && \
     /usr/bin/codesign --verify --deep --strict "$D/x/component.pkg/Payload/TestApp.app" 2>/dev/null
   check "payload installs TestApp.app into /Applications, seal intact"

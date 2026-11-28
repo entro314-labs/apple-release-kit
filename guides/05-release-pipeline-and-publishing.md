@@ -338,7 +338,7 @@ published signature exactly (guide 04 §1). Refuse to overwrite an archived DMG 
 | Asset 404 / enclosure URL wrong | Spaces or `#label` assumed to rename; release still a draft | Name files exactly; publish; compare `gh release view --json assets` names |
 | `gh release upload --clobber` failed and the asset is gone | `--clobber` deletes first | Only on drafts; re-upload; never on published releases |
 | `hdiutil verify: Resource temporarily unavailable` right after `hdiutil create` | The new image is still attached; verify needs an exclusive handle | `hdiutil info`, `hdiutil detach /dev/diskN -force`, verify again. It is not corruption |
-| `file X.dmg` says "zlib compressed data" | Normal for a compressed (UDZO) image | Use `hdiutil verify` / `hdiutil imageinfo` to judge an image |
+| `file X.dmg` says "zlib compressed data" (or just "data") | Normal for a compressed (UDZO, ULFO) image | Use `hdiutil verify` / `hdiutil imageinfo` to judge an image |
 | `notarytool` 401 although `store-credentials` succeeded | Profile in another keychain or stale password | `notarytool history --keychain-profile P` to test; `--keychain PATH` for non-default keychains; recreate the profile (omit `--password` to be prompted, which keeps it out of shell history) |
 | Notarization rejected | Unsigned nested code, missing hardened runtime/timestamp, `get-task-allow` | `notarytool log ID`; fix signing; `--from build` |
 | Gatekeeper complains on users' Macs although the DMG is stapled | App inside not stapled | Staple the app before packaging |

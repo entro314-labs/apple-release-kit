@@ -25,6 +25,10 @@
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- make-dmg.sh writes ULFO (lzfse) images instead of UDZO (smaller, faster to open; macOS 10.11+)
+  and sets the volume-icon flag with xattr instead of the deprecated SetFile. make-pkg.sh hands
+  the architectures and the minimum macOS to `productbuild --product` instead of editing the
+  distribution with sed, so the package also refuses to install on an older macOS.
 - **Breaking:** iOS manual export signing reads `IOS_EXPORT_PROVISIONING_PROFILES` (it read
   EXPORT_PROVISIONING_PROFILES, which holds the macOS Developer ID profiles), so one release.env
   can serve an app that ships on both platforms.
