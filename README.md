@@ -29,6 +29,7 @@ Script interfaces: `CONTRACT.md`.
 | `scripts/doctor.sh` | `preflight` (environment, collects all failures) and `verify` (artifacts as users get them) |
 | `scripts/appcast.py` | Sparkle appcast insert / max-build / check |
 | `scripts/ci-keychain.sh` | temporary CI keychain setup/cleanup |
+| `scripts/app-store-connect.sh` | optional, needs [asc](https://github.com/rorkai/App-Store-Connect-CLI): read-only check that the portal capabilities cover the entitlements; store metadata from files (validate, plan, gate, apply) |
 | `scripts/lib/` | `common.sh` helpers, `notary-auth.sh` credential resolver |
 | `.github/workflows/release.yml`, `preflight.yml` | reusable (`workflow_call`) release and secrets preflight; the release runs `scripts/release.sh` step by step. `lint.yml` checks this repository |
 | `templates/` | ExportOptions (developer-id, app-store), entitlements (developer-id, app-store), DMG AppleScript |
@@ -57,7 +58,7 @@ scripts/upload-app-store.sh build/ios/App.ipa --validate-only  # then without --
 
 Expo writes literal versions into the generated Info.plist: pass `--version`/`--build` to
 `prepare-ios.sh --stack expo` as well. Automatic signing needs one registered device on the team;
-otherwise sign Release manually with an App Store profile and set `EXPORT_PROVISIONING_PROFILES`.
+otherwise sign Release manually with an App Store profile and set `IOS_EXPORT_PROVISIONING_PROFILES`.
 
 ## Status
 

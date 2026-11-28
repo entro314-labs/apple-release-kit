@@ -111,7 +111,7 @@ mkdir -p "$D/ios-x" && ditto -x -k "$D/ios/MobileApp.ipa" "$D/ios-x" && \
      "$(plist_value "$D/ios-x/Payload/MobileApp.app/Info.plist" CFBundleVersion)" == 77 && -f "$D/ios/MobileApp-dSYMs.zip" ]]
 check "ios: versions inside the .ipa, dSYMs zipped"
 rm -f "$XA" "$XE"
-run env "${IOS_ENV[@]}" EXPORT_PROVISIONING_PROFILES="com.example.app=App Store Profile" \
+run env "${IOS_ENV[@]}" IOS_EXPORT_PROVISIONING_PROFILES="com.example.app=App Store Profile" \
   "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-manual"
 O="$D/ios-manual/xcode/ExportOptions.plist"
 [[ $RC == 0 && "$(plist_value "$O" signingStyle)" == manual && "$(plist_value "$O" signingCertificate)" == "Apple Distribution" && \
@@ -125,6 +125,10 @@ printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><di
 run env "${IOS_ENV[@]}" STUB_ENTITLEMENTS="$FX/gta.plist" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-dev"
 [[ $RC == 1 && "$ERR" == *"get-task-allow=true"* ]]
 check "ios: development-profile entitlement (get-task-allow) refused"
+run env "${IOS_ENV[@]}" EXPORT_PROVISIONING_PROFILES="com.example.app=Example Developer ID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-macmap"
+[[ $RC == 0 && "$(plutil -extract signingStyle raw -o - "$D/ios-macmap/xcode/ExportOptions.plist")" == automatic ]] && \
+  ! plutil -extract provisioningProfiles raw -o - "$D/ios-macmap/xcode/ExportOptions.plist" >/dev/null 2>&1
+check "ios: the macOS (Developer ID) profile mapping in a shared release.env is not used for iOS"
 run env "${IOS_ENV[@]}" DISTRIBUTION_IDENTITY="$DEVID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-devid"
 [[ $RC == 1 && "$ERR" == *"App Store builds need Apple Distribution"* ]]
 check "ios: a Developer ID DISTRIBUTION_IDENTITY refused"
@@ -135,7 +139,7 @@ run "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --universal --out 
 [[ $RC == 1 && "$ERR" == *"--universal is macOS-only"* ]]
 check "ios with --universal refused"
 run env "${IOS_ENV[@]}" STUB_ARCHIVE_ERROR="Communication with Apple failed: Your team has no devices from which to generate a provisioning profile." "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-nodev"
-[[ $RC == 1 && "$ERR" == *"needs one registered device"* && "$ERR" == *"EXPORT_PROVISIONING_PROFILES"* ]]
+[[ $RC == 1 && "$ERR" == *"needs one registered device"* && "$ERR" == *"IOS_EXPORT_PROVISIONING_PROFILES"* ]]
 check "ios: automatic signing without registered devices explains both ways out"
 rm -f "$XA"
 run env "${IOS_ENV[@]}" WORKSPACE="$D/none.xcworkspace" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --source "$D/Fake.xcodeproj" --out "$D/ios-src"

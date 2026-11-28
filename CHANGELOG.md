@@ -8,6 +8,9 @@
 - `prepare-ios.sh` for Capacitor, Expo, React Native and plain Xcode projects.
 - `upload-app-store.sh`: validate and upload an .ipa/.pkg with altool, waiting for processing.
 - `build-app.sh --source` to name the workspace or project explicitly.
+- `app-store-connect.sh` (optional, needs asc): `capabilities` checks read-only that the
+  developer portal's capabilities cover the entitlements; `metadata` validates store metadata
+  files, plans the change read-only and stops at a gate, then `--apply` applies that plan.
 - `lint.yml`: actionlint, zizmor and shellcheck on every push, and the offline tests on macOS.
 - `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
   the login keychain (the self-hosted convention), creating no keychain and leaving the search
@@ -15,6 +18,9 @@
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- **Breaking:** iOS manual export signing reads `IOS_EXPORT_PROVISIONING_PROFILES` (it read
+  EXPORT_PROVISIONING_PROFILES, which holds the macOS Developer ID profiles), so one release.env
+  can serve an app that ships on both platforms.
 - **Breaking:** the CI workflows are reusable (`workflow_call`) in `.github/workflows/` (`ci/` is
   gone): app repositories call them pinned to a commit SHA instead of copying them and the
   scripts. The release workflow runs `release.sh` one step at a time, so CI and local releases

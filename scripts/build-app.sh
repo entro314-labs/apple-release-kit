@@ -50,7 +50,7 @@ Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./releas
                           automatic signing these are passed as -authenticationKey* (CI, no Xcode login)
   ios      Archive signing is the project's own (CODE_SIGN_* are never overridden: on the command
            line they would apply to every target, CocoaPods and SwiftPM targets included).
-           EXPORT_PROVISIONING_PROFILES set → manual export with those App Store profiles and
+           IOS_EXPORT_PROVISIONING_PROFILES set → manual export with those App Store profiles and
                           DISTRIBUTION_IDENTITY (default "Apple Distribution");
                           unset → automatic export (-allowProvisioningUpdates, plus the
                           APPLE_API_KEY* App Store Connect API key when all three are set)
@@ -127,7 +127,7 @@ run_logged() {
     # then signs without the target's entitlements (associated domains, push, ...), silently.
     if grep -q "has no devices from which to generate a provisioning profile" "$logf"; then
       warn "automatic signing needs one registered device on the team (Certificates, Identifiers & Profiles > Devices),"
-      warn "or sign Release manually with an App Store profile and set EXPORT_PROVISIONING_PROFILES"
+      warn "or sign Release manually with an App Store profile and set IOS_EXPORT_PROVISIONING_PROFILES"
     fi
     die "$name failed; full log: $logf"
   fi
@@ -228,16 +228,17 @@ xcode_source() {
   else die "missing configuration: PROJECT or WORKSPACE"; fi
 }
 
-# add_profiles OPTS — EXPORT_PROVISIONING_PROFILES="com.example.app=Profile Name;com.example.app.ext=Other"
+# add_profiles OPTS VAR — the mapping in variable VAR ("com.example.app=Profile Name;com.example.app.ext=Other")
 # into ExportOptions provisioningProfiles. Manual signing needs the explicit mapping for every target
-# that carries a profile.
+# that carries a profile. VAR is EXPORT_PROVISIONING_PROFILES (macOS, Developer ID profiles) or
+# IOS_EXPORT_PROVISIONING_PROFILES (App Store profiles): one release.env can serve both platforms.
 add_profiles() {
-  local opts="$1" pair pairs=()
-  [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]] || return 0
+  local opts="$1" var="$2" pair pairs=()
+  [[ -n "${!var:-}" ]] || return 0
   if ! "$PLISTBUDDY" -c "Print :provisioningProfiles" "$opts" >/dev/null 2>&1; then "$PLISTBUDDY" -c "Add :provisioningProfiles dict" "$opts"; fi
-  IFS=';' read -r -a pairs <<<"$EXPORT_PROVISIONING_PROFILES"
+  IFS=';' read -r -a pairs <<<"${!var}"
   for pair in ${pairs[@]+"${pairs[@]}"}; do
-    [[ "$pair" == *=* ]] || die "EXPORT_PROVISIONING_PROFILES: expected bundleid=profile, got: $pair"
+    [[ "$pair" == *=* ]] || die "$var: expected bundleid=profile, got: $pair"
     "$PLISTBUDDY" -c "Add :provisioningProfiles:${pair%%=*} string ${pair#*=}" "$opts"
   done
 }
@@ -308,7 +309,7 @@ build_xcode() {
   if [[ "$style" == manual ]]; then
     "$PLISTBUDDY" -c "Set :signingCertificate \"$APPLE_SIGNING_IDENTITY\"" "$opts"
     # Targets with restricted entitlements (iCloud, push, ...) need a Developer ID profile each.
-    add_profiles "$opts"
+    add_profiles "$opts" EXPORT_PROVISIONING_PROFILES
   else
     "$PLISTBUDDY" -c "Delete :signingCertificate" "$opts"   # manual-only key
   fi
@@ -345,12 +346,12 @@ build_ios() {
   esac
 
   # The archive is signed as the project says; only the export's signing is chosen here.
-  if [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]]; then
+  if [[ -n "${IOS_EXPORT_PROVISIONING_PROFILES:-}" ]]; then
     style=manual
   else
     style=automatic
     xcode_auth; auth=("${XC_AUTH[@]}")
-    log "EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $APPLE_TEAM_ID"
+    log "IOS_EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $APPLE_TEAM_ID"
   fi
 
   settings=("DEVELOPMENT_TEAM=$APPLE_TEAM_ID")
@@ -372,7 +373,7 @@ build_ios() {
   "$PLISTBUDDY" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
     plist_set "$opts" signingCertificate string "${DISTRIBUTION_IDENTITY:-Apple Distribution}"
-    add_profiles "$opts"
+    add_profiles "$opts" IOS_EXPORT_PROVISIONING_PROFILES
   fi
   plutil -lint "$opts" >/dev/null || die "generated $opts is not a valid plist"
 
