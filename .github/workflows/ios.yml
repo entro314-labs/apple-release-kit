@@ -147,6 +147,12 @@ jobs:
             *) echo "::error::tag $TAG ($TAG_SHA) is not on $default_branch (compare status: $status); refusing to build it on a self-hosted runner"; exit 1 ;;
           esac
 
+      # A sleeping runner stalls the job: keep the Mac awake until the job ends (the runner stops
+      # leftover processes then). Hosted runners never sleep.
+      - name: Keep the Mac awake (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: caffeinate -i -s -t 7200 >/dev/null 2>&1 &
+
       - name: Check out the app
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
