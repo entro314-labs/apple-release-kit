@@ -58,10 +58,15 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_REPO: ${{ github.repository }}
-      BUILD_KIND: ${{ vars.BUILD_KIND || 'xcode' }}
-      UNIVERSAL: ${{ vars.UNIVERSAL || 'true' }}
-      DMG_LAYOUT: ${{ vars.DMG_LAYOUT || 'plain' }}
+      # Repository variables win over release.env; left empty here so load_env can fill them, and
+      # defaulted in "Load release configuration".
+      BUILD_KIND: ${{ vars.BUILD_KIND }}
+      UNIVERSAL: ${{ vars.UNIVERSAL }}
+      DMG_LAYOUT: ${{ vars.DMG_LAYOUT }}
+      REQUIRED_ARCHS: ${{ vars.REQUIRED_ARCHS }}
       HAS_TAP: ${{ vars.TAP_REPO != '' }}
+      # Below the 60-minute step timeouts, so notarytool stops first and leaves its resume hint.
+      NOTARY_TIMEOUT: 50m
       # Notarization credentials for scripts/lib/notary-auth.sh (the .p8 itself is written by
       # ci-keychain.sh, which exports NOTARY_KEY_PATH).
       NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
@@ -74,7 +79,7 @@ jobs:
         env:
           BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
           BUILD_NUMBER_OFFSET: ${{ vars.BUILD_NUMBER_OFFSET || '0' }}
-          REQUIRED_ARCHS_VAR: ${{ vars.REQUIRED_ARCHS }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
@@ -84,18 +89,18 @@ jobs:
           version="${TAG#v}"
           build="${BUILD_NUMBER_INPUT:-$((GITHUB_RUN_NUMBER + BUILD_NUMBER_OFFSET))}"
           [[ "$build" =~ ^[0-9]+$ ]] || { echo "::error::build number '$build' is not an integer"; exit 1; }
+          [[ "$BUILD_NUMBER_OFFSET" =~ ^[0-9]+$ ]] || { echo "::error::BUILD_NUMBER_OFFSET '$BUILD_NUMBER_OFFSET' is not an integer"; exit 1; }
           prerelease=false
           if [[ "$version" == *-* ]]; then prerelease=true; fi
-          archs="$REQUIRED_ARCHS_VAR"
-          if [[ -z "$archs" ]]; then
-            if [[ "$UNIVERSAL" == true ]]; then archs="arm64 x86_64"; else archs="arm64"; fi
-          fi
+          # The commit the tag points at now; every later step uses this SHA, never the tag name,
+          # so a tag moved during the run cannot swap the code after the trust guard.
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
           {
+            echo "TAG_SHA=$tag_sha"
             echo "VERSION=$version"
             echo "MARKETING_VERSION=$marketing"
             echo "BUILD_NUMBER=$build"
             echo "PRERELEASE=$prerelease"
-            echo "REQUIRED_ARCHS=$archs"
             echo "DIST=$RUNNER_TEMP/dist"
             echo "NOTARY_LOGS=$RUNNER_TEMP/notary-logs"
           } >> "$GITHUB_ENV"
@@ -103,13 +108,14 @@ jobs:
 
       # A self-hosted runner keeps state between jobs: only build commits that already reached the
       # default branch, checked before any code from the tag runs on the machine.
+      # Keyed on the runner itself, not on the input: vars.MACOS_RUNNER can also name a self-hosted label.
       - name: Trust guard (self-hosted)
-        if: inputs.self_hosted
+        if: runner.environment == 'self-hosted'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          tag_sha="$TAG_SHA"
           default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"
           status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$tag_sha...$default_branch" --jq .status)"
           case "$status" in
@@ -120,9 +126,9 @@ jobs:
       # persist-credentials: false keeps the token out of .git/config on persistent machines;
       # clean: true removes leftovers from earlier jobs in a reused workspace.
       - name: Check out the tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ env.TAG_SHA }}
           persist-credentials: false
           clean: true
           fetch-depth: 1
@@ -182,7 +188,21 @@ jobs:
           source scripts/lib/common.sh
           load_env "${RELEASE_ENV:-release.env}"
           require_vars APP_NAME TEAM_ID
-          for key in APP_NAME TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY; do
+          # This workflow has no sign_update/appcast step: it cannot deliver a Sparkle update.
+          if [[ -n "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" ]]; then
+            echo "::error::release.env configures Sparkle (APPCAST_URL/SPARKLE_PUBLIC_KEY), which this workflow does not publish; release Sparkle apps with scripts/release.sh"; exit 1
+          fi
+          BUILD_KIND="${BUILD_KIND:-xcode}"
+          DMG_LAYOUT="${DMG_LAYOUT:-plain}"
+          case "${UNIVERSAL:-1}" in
+            1|true) UNIVERSAL=true ;;
+            0|false) UNIVERSAL=false ;;
+            *) echo "::error::UNIVERSAL must be 1/true or 0/false, not '$UNIVERSAL'"; exit 1 ;;
+          esac
+          if [[ -z "${REQUIRED_ARCHS:-}" ]]; then
+            if [[ "$UNIVERSAL" == true ]]; then REQUIRED_ARCHS="arm64 x86_64"; else REQUIRED_ARCHS="arm64"; fi
+          fi
+          for key in APP_NAME TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY BUILD_KIND DMG_LAYOUT UNIVERSAL REQUIRED_ARCHS; do
             if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
           done
           # GitHub rewrites spaces in asset names; choose names that survive the upload unchanged.
@@ -270,7 +290,7 @@ jobs:
 
       - name: Keep notarization and build logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -316,7 +336,21 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
+        run: |
+          set -euo pipefail
+          # Latest only when no published stable release is newer: a backport or a replace_assets
+          # run on an older tag must not take releases/latest (or move the cask backwards).
+          latest=false
+          if [[ "$PRERELEASE" != true ]]; then
+            latest=true
+            source scripts/lib/common.sh
+            while IFS= read -r t; do
+              [[ -n "$t" && "$t" != "$TAG" ]] || continue
+              if version_gt "${t#v}" "$VERSION"; then latest=false; fi
+            done <<< "$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 --json tagName --jq '.[].tagName')"
+          fi
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+          echo "IS_LATEST=$latest" >> "$GITHUB_ENV"
 
       - name: Verify the published assets
         id: verify_published
@@ -349,7 +383,7 @@ jobs:
       # Needs vars TAP_REPO (OWNER/REPO), TAP_WORKFLOW (e.g. update-cask.yml) and secret TAP_TOKEN
       # (fine-grained: Contents read/write + Actions read on the tap repo).
       - name: Dispatch tap update and wait for it
-        if: env.HAS_TAP == 'true'
+        if: env.HAS_TAP == 'true' && env.IS_LATEST == 'true'
         env:
           GH_TOKEN: ${{ secrets.TAP_TOKEN }}
           TAP_REPO: ${{ vars.TAP_REPO }}

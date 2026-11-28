@@ -42,8 +42,20 @@ jobs:
       NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
       NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
     steps:
+      # A self-hosted runner keeps state between jobs and gets the release secrets here: only run
+      # the default branch's scripts on it.
+      - name: Trust guard (self-hosted)
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"
+          [[ "$GITHUB_REF" == "refs/heads/$default_branch" ]] \
+            || { echo "::error::$GITHUB_REF is not $default_branch; refusing to run its scripts with release secrets on a self-hosted runner"; exit 1; }
+
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: true
@@ -110,7 +122,7 @@ jobs:
           ok "$checked notarization method(s) accepted"
 
       - name: Toolchain and identity preflight
-        run: scripts/doctor.sh preflight --skip git,gh
+        run: scripts/doctor.sh preflight --skip git,gh,sparkle,appcast,notary
 
       - name: Tap token
         if: vars.TAP_REPO != ''
