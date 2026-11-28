@@ -216,14 +216,30 @@ jobs:
           [[ -f "$RELEASE_ENV" ]] || die "$RELEASE_ENV not found"
           load_env "$RELEASE_ENV"
           require_vars APP_NAME APPLE_TEAM_ID
-          if [[ -n "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" && -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
-            die "Sparkle feed without APPCAST_PUBLISH_CMD: CI checks out a detached tag and cannot push the feed to a branch; set APPCAST_PUBLISH_CMD or release locally with scripts/release.sh"
+          sparkle=0
+          if [[ -n "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" ]]; then
+            sparkle=1
+            [[ -n "${APPCAST_PUBLISH_CMD:-}" ]] \
+              || die "Sparkle feed without APPCAST_PUBLISH_CMD: CI checks out a detached tag and cannot push the feed to a branch; set APPCAST_PUBLISH_CMD or release locally with scripts/release.sh"
+            # Start from the LIVE feed, not the repository's copy: APPCAST_PUBLISH_CMD never writes
+            # back, so the copy lacks every release CI published, and the next build number and
+            # the published feed would both be computed from it.
+            feed="$RUNNER_TEMP/appcast.xml"
+            code="$(curl -sSL --max-time 60 -o "$feed" -w '%{http_code}' -H 'Cache-Control: no-cache' "$APPCAST_URL")" \
+              || die "cannot fetch $APPCAST_URL"
+            case "$code" in
+              200) echo "live feed: $APPCAST_URL" ;;
+              404) rm -f "$feed"; echo "::notice::$APPCAST_URL does not exist yet: first release" ;;
+              *) die "fetching $APPCAST_URL returned HTTP $code" ;;
+            esac
+            echo "APPCAST_FILE=$feed" >> "$GITHUB_ENV"
           fi
+          echo "SPARKLE=$sparkle" >> "$GITHUB_ENV"
           prefix="${TAG_PREFIX:-v}"
           [[ "$TAG" == "$prefix"* ]] || die "tag $TAG does not start with TAG_PREFIX '$prefix'"
           echo "RELEASE_VERSION=${TAG#"$prefix"}" >> "$GITHUB_ENV"
           # ci-keychain.sh reads the environment only.
-          for key in APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY; do
+          for key in APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY NOTARY_PROFILE; do
             if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
           done
 
@@ -419,13 +435,15 @@ jobs:
             echo "::error::tap run $run_id failed; the release itself is published and verified"; exit 1
           fi
 
-      # Only when the published release failed its own checks and no feed item points at it yet:
-      # unpublishing under a live feed item would break every update.
+      # Only when the published release failed its own checks and no feed item points at it (no
+      # Sparkle feed, or the feed step did not succeed): unpublishing under a live feed item would
+      # break every update.
       - name: Roll back (unpublish to draft)
         id: rollback
         if: >-
           failure() && steps.github_release.outcome == 'success' &&
-          steps.verify_published.outcome != 'success' && steps.appcast.outcome != 'success'
+          steps.verify_published.outcome != 'success' &&
+          (env.SPARKLE != '1' || steps.appcast.outcome != 'success')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

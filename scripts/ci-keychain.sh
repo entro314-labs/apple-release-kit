@@ -115,8 +115,9 @@ config_problems() {
     for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do [[ -n "${!v:-}" ]] || missing+=" $v"; done
     [[ -z "$missing" ]] || echo "partial Apple ID credentials, missing:$missing"
   fi
-  if [[ "$no_notary" == 0 && $api_any == 0 && $aid_any == 0 ]]; then
-    echo "no notarization credentials: set APPLE_API_KEY_BASE64 + APPLE_API_KEY (+ APPLE_API_ISSUER for team keys) or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID, or pass --no-notary"
+  # NOTARY_PROFILE: a notarytool keychain profile already on the runner (keychain mode).
+  if [[ "$no_notary" == 0 && $api_any == 0 && $aid_any == 0 && -z "${NOTARY_PROFILE:-}" ]]; then
+    echo "no notarization credentials: set APPLE_API_KEY_BASE64 + APPLE_API_KEY (+ APPLE_API_ISSUER for team keys), APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID, or NOTARY_PROFILE (a stored notarytool profile), or pass --no-notary"
   fi
   return 0
 }

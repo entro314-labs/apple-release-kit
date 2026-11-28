@@ -37,3 +37,7 @@ check "neither a .p12 nor an identity: refused before anything is created"
 run env CI_KEYCHAIN_DIR="$K/state" APPLE_CERTIFICATE=Zm9v "$SH" "$CK" setup --no-notary
 [[ $RC == 1 && "$ERR" == *"APPLE_CERTIFICATE_PASSWORD is not"* && ! -e "$K/state" ]]
 check "a .p12 without its password: refused before anything is created"
+run env CI_KEYCHAIN_DIR="$K/state" GITHUB_ENV="$K/github.env" NOTARY_PROFILE=notary \
+  APPLE_SIGNING_IDENTITY="Developer ID Application: Test Corp (TEAMID)" "$SH" "$CK" setup
+[[ $RC == 0 ]] && "$SH" "$CK" cleanup >/dev/null 2>&1
+check "keychain mode with a stored notarytool profile (NOTARY_PROFILE): accepted as the notary method"

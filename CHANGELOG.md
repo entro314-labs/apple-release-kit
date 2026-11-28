@@ -21,7 +21,7 @@
 - `lint.yml`: actionlint, zizmor and shellcheck on every push, and the offline tests on macOS.
 - `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
   the login keychain (the self-hosted convention), creating no keychain and leaving the search
-  list alone; first tests for ci-keychain.sh.
+  list alone (NOTARY_PROFILE counts as the notary method there); first tests for ci-keychain.sh.
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
