@@ -11,6 +11,11 @@
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- **Breaking:** `release.sh run` builds the commit release-kit tagged. The version comes from the
+  tag at HEAD (`VERSION` is optional and must name that tag), the release notes are seeded from
+  the tag's annotation instead of CHANGELOG.md (`CHANGELOG_FILE` is gone), a prerelease tag
+  (`v1.5.0-beta.1`) ships 1.5.0 on the Sparkle channel `beta`, and the GitHub release is created
+  on the pushed tag with `--verify-tag`.
 - release.sh's verify-app step is `doctor.sh verify` (it kept a shorter copy of the same checks,
   which rejected get-task-allow=false and skipped nested code, linkage and entitlements).
 - One implementation each, in `lib/common.sh`, for identity lookup, reading a code signature,
@@ -32,6 +37,8 @@
   (MACOS_PROVISIONING_PROFILES). NOTARY_PROFILE, NOTARY_KEYCHAIN and NOTARY_TIMEOUT are unchanged.
 
 ### Fixed
+- `skills/macos-release/references` is a symlink to `guides/`, as the README says; it held copies
+  that would go stale.
 - release.sh passes its own preflight after release-kit has tagged, with a Sparkle key file, on a
   first release and with an existing draft; a Sparkle key that does not match SPARKLE_PUBLIC_KEY is
   refused before anything is signed for release.
