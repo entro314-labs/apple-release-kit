@@ -1,0 +1,285 @@
+# Reusable iOS App Store build (workflow_call): prepares the native project of a Capacitor, Expo,
+# React Native or plain Xcode app, archives and exports a signed .ipa, and validates or uploads it
+# to App Store Connect (TestFlight). The same scripts run locally:
+#
+#   resolve tag + SHA -> (self-hosted: trust guard) -> check out the app at that SHA and this kit
+#   at the SHA the caller pinned -> release.env -> Node + install -> Xcode -> keychain (Apple
+#   Distribution .p12 + App Store profiles, or keychain mode) -> prepare-ios.sh -> optional
+#   capability check -> build-app.sh --platform ios -> artifact -> upload-app-store.sh -> cleanup.
+#
+# Version: the tag without TAG_PREFIX, up to any prerelease suffix (v1.4.0-beta.2 -> 1.4.0).
+# Build number: the build_number input, else the number of commits up to the tag +
+# BUILD_NUMBER_OFFSET from release.env (App Store Connect needs it to grow within a version).
+#
+# Caller (in the app repository):
+#   on: { push: { tags: ['v*'] } }
+#   permissions: { contents: read }
+#   jobs:
+#     ios:
+#       uses: entro314-labs/apple-release-kit/.github/workflows/ios.yml@<commit sha>
+#       with: { stack: capacitor, node_version: '24', install_command: 'npm ci && npm run build' }
+#       secrets: inherit
+name: iOS App Store build
+
+on:
+  workflow_call:
+    inputs:
+      stack:
+        description: capacitor, expo, react-native or xcode (prepare-ios.sh --stack)
+        type: string
+        required: true
+      app_dir:
+        description: Directory of the JavaScript app (or the Xcode project) inside the repository
+        type: string
+        default: '.'
+      node_version:
+        description: Node.js for capacitor/expo/react-native; empty = the runner default
+        type: string
+        default: ''
+      install_command:
+        description: Installs the JavaScript dependencies (and builds web assets for Capacitor), run in app_dir
+        type: string
+        default: ''
+      tag:
+        description: Tag to build (TAG_PREFIX + version); defaults to the pushed tag
+        type: string
+        default: ''
+      build_number:
+        description: CFBundleVersion override (default - commits up to the tag + BUILD_NUMBER_OFFSET)
+        type: string
+        default: ''
+      upload:
+        description: testflight (upload and wait for processing), validate (App Store Connect validation only) or none
+        type: string
+        default: testflight
+      entitlements:
+        description: Entitlements file (relative to the repository) to check against the portal's capabilities with asc; empty = skip
+        type: string
+        default: ''
+      macos_runner:
+        description: Runner label (GitHub-hosted image or one self-hosted label)
+        type: string
+        default: macos-26
+      environment:
+        description: Deployment environment holding the secrets
+        type: string
+        default: release
+      release_env:
+        description: Path of release.env in the repository (SCHEME, APPLE_TEAM_ID, IOS_EXPORT_PROVISIONING_PROFILES, ...)
+        type: string
+        default: release.env
+      xcode_path:
+        description: Xcode.app to use; default - the runner's selected Xcode
+        type: string
+        default: ''
+    secrets:
+      APPLE_CERTIFICATE:
+        description: base64 .p12 with the Apple Distribution identity; unset - keychain mode (self-hosted)
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_PROVISIONING_PROFILES:
+        description: base64 App Store .mobileprovision blobs, whitespace-separated (manual export signing)
+        required: false
+      APPLE_API_KEY_BASE64:
+        description: base64 App Store Connect team API key (.p8); upload and automatic signing
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: ${{ inputs.macos_runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 120
+    concurrency:
+      group: ios-build-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_ENV: ${{ github.workspace }}/app/${{ inputs.release_env }}
+      KIT: ${{ github.workspace }}/kit/scripts
+      APP_DIR: ${{ github.workspace }}/app/${{ inputs.app_dir }}
+      # Key ID and issuer identify the App Store Connect key; the .p8 (written by ci-keychain.sh)
+      # is the secret.
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+    steps:
+      - name: Check the inputs and resolve the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STACK: ${{ inputs.stack }}
+          UPLOAD: ${{ inputs.upload }}
+          INSTALL: ${{ inputs.install_command }}
+        run: |
+          set -euo pipefail
+          case "$STACK" in
+            capacitor|expo|react-native) [[ -n "$INSTALL" ]] || { echo "::error::stack $STACK needs install_command"; exit 1; } ;;
+            xcode) ;;
+            *) echo "::error::stack must be capacitor, expo, react-native or xcode, not '$STACK'"; exit 1 ;;
+          esac
+          case "$UPLOAD" in testflight|validate|none) ;; *) echo "::error::upload must be testflight, validate or none, not '$UPLOAD'"; exit 1 ;; esac
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          {
+            echo "TAG_SHA=$tag_sha"
+            echo "OUT=$RUNNER_TEMP/ios-build"
+          } >> "$GITHUB_ENV"
+
+      - name: Trust guard (self-hosted)
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_SHA...$default_branch" --jq .status)"
+          case "$status" in
+            identical|ahead) echo "tag $TAG ($TAG_SHA) is on $default_branch" ;;
+            *) echo "::error::tag $TAG ($TAG_SHA) is not on $default_branch (compare status: $status); refusing to build it on a self-hosted runner"; exit 1 ;;
+          esac
+
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG_SHA }}
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+
+      - name: Check out the kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+
+      - name: Load release configuration
+        working-directory: app
+        env:
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          source "$KIT/lib/common.sh"
+          [[ -f "$RELEASE_ENV" ]] || die "$RELEASE_ENV not found"
+          load_env "$RELEASE_ENV"
+          require_vars SCHEME APPLE_TEAM_ID
+          prefix="${TAG_PREFIX:-v}"
+          [[ "$TAG" == "$prefix"* ]] || die "tag $TAG does not start with TAG_PREFIX '$prefix'"
+          version="${TAG#"$prefix"}"; version="${version%%-*}"
+          [[ "$version" =~ $VERSION_RE ]] || die "tag $TAG: '$version' is not at most three period-separated integers"
+          if [[ -n "$BUILD_NUMBER_INPUT" ]]; then
+            build="$BUILD_NUMBER_INPUT"
+          else
+            offset="${BUILD_NUMBER_OFFSET:-0}"
+            [[ "$offset" =~ ^[0-9]+$ ]] || die "BUILD_NUMBER_OFFSET '$offset' is not an integer"
+            build=$(( $(git rev-list --count "$TAG_SHA") + offset ))
+          fi
+          [[ "$build" =~ $VERSION_RE ]] || die "build number '$build' is not numeric"
+          {
+            echo "VERSION=$version"
+            echo "BUILD=$build"
+            # ci-keychain.sh reads the environment only: select the distribution identity.
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "APPLE_SIGNING_IDENTITY=${DISTRIBUTION_IDENTITY:-Apple Distribution}"
+          } >> "$GITHUB_ENV"
+          echo "iOS $version ($build)"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: inputs.node_version != ''
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install JavaScript dependencies
+        if: inputs.install_command != ''
+        working-directory: app/${{ inputs.app_dir }}
+        env:
+          INSTALL: ${{ inputs.install_command }}
+        run: bash -c "$INSTALL"
+
+      - name: Select Xcode
+        env:
+          XCODE_PATH: ${{ inputs.xcode_path }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$XCODE_PATH" ]]; then
+            [[ -d "$XCODE_PATH/Contents/Developer" ]] \
+              || { echo "::error::xcode_path '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1; }
+            echo "DEVELOPER_DIR=$XCODE_PATH/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+
+      - name: Signing keychain
+        id: keychain
+        working-directory: app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILES: ${{ secrets.APPLE_PROVISIONING_PROFILES }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: '"$KIT/ci-keychain.sh" setup --no-notary'
+
+      - name: Prepare the native project
+        working-directory: app
+        env:
+          STACK: ${{ inputs.stack }}
+        run: |
+          set -euo pipefail
+          args=(--stack "$STACK" --dir "$APP_DIR")
+          # Expo prebuild writes literal versions: they are set there, not at build time.
+          if [[ "$STACK" == expo ]]; then args+=(--version "$VERSION" --build "$BUILD"); fi
+          out="$("$KIT/prepare-ios.sh" "${args[@]}")"
+          echo "IOS_SOURCE=${out##*$'\n'}" >> "$GITHUB_ENV"
+
+      - name: Check the portal capabilities
+        if: inputs.entitlements != ''
+        working-directory: app
+        env:
+          ENTITLEMENTS_FILE: ${{ inputs.entitlements }}
+        run: '"$KIT/app-store-connect.sh" capabilities --entitlements "$ENTITLEMENTS_FILE"'
+
+      - name: Archive and export the .ipa
+        timeout-minutes: 60
+        working-directory: app
+        run: |
+          set -euo pipefail
+          out="$("$KIT/build-app.sh" --kind xcode --platform ios --source "$IOS_SOURCE" --out "$OUT" --version "$VERSION" --build "$BUILD")"
+          echo "IPA=${out##*$'\n'}" >> "$GITHUB_ENV"
+
+      - name: Keep the .ipa, symbols and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ios-build/*.ipa
+            ${{ runner.temp }}/ios-build/*-dSYMs.zip
+            ${{ runner.temp }}/ios-build/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: App Store Connect
+        if: inputs.upload != 'none'
+        timeout-minutes: 60
+        working-directory: app
+        env:
+          UPLOAD: ${{ inputs.upload }}
+        run: |
+          set -euo pipefail
+          args=("$IPA")
+          if [[ "$UPLOAD" == validate ]]; then args+=(--validate-only); fi
+          "$KIT/upload-app-store.sh" "${args[@]}"
+
+      - name: Remove the signing keychain
+        if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
+        working-directory: app
+        run: '"$KIT/ci-keychain.sh" cleanup'

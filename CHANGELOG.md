@@ -11,6 +11,10 @@
 - `app-store-connect.sh` (optional, needs asc): `capabilities` checks read-only that the
   developer portal's capabilities cover the entitlements; `metadata` validates store metadata
   files, plans the change read-only and stops at a gate, then `--apply` applies that plan.
+- Reusable `.github/workflows/ios.yml`: prepare (Capacitor, Expo, React Native, Xcode), optional
+  capability check, archive and export the .ipa, validate or upload to TestFlight; version from the
+  tag, build number = commits + BUILD_NUMBER_OFFSET. ci-keychain.sh installs iOS profiles as
+  .mobileprovision.
 - `lint.yml`: actionlint, zizmor and shellcheck on every push, and the offline tests on macOS.
 - `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
   the login keychain (the self-hosted convention), creating no keychain and leaving the search

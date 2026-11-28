@@ -34,7 +34,8 @@ setup inputs (environment):
                                  valid identity on the user's keychain search list
   APPLE_INSTALLER_SIGNING_IDENTITY          optional  "Developer ID Installer: ..." or SHA-1 to require
   APPLE_TEAM_ID                     optional  identity names must end in "(APPLE_TEAM_ID)"; profiles must match
-  APPLE_PROVISIONING_PROFILES optional  one or more base64 .provisionprofile blobs, whitespace-separated
+  APPLE_PROVISIONING_PROFILES optional  one or more base64 .provisionprofile/.mobileprovision blobs,
+                                 whitespace-separated (installed with the extension of their platform)
   Notarization (one complete group unless --no-notary; a partially set group is always an error):
     API key:  APPLE_API_KEY_BASE64 (or APPLE_API_KEY_PATH) + APPLE_API_KEY [+ APPLE_API_ISSUER, team keys only]
     Apple ID: APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID
@@ -179,7 +180,7 @@ check_expiry() { # SHA1 [KEYCHAIN]
 
 # install_profiles SIGNER_SHA1: decode, check, install; records the files it created in $STATE/profiles.
 install_profiles() {
-  local signer blob i=0 f pl name uuid team expiry appid n k sha covered now dir dest
+  local signer blob i=0 f pl name uuid team expiry appid n k sha covered now dir dest ext
   signer="$(upper "$1")"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   for blob in $APPLE_PROVISIONING_PROFILES; do
@@ -203,8 +204,10 @@ install_profiles() {
       k=$((k + 1))
     done
     (( covered )) || die "profile '$name' does not include the signing certificate $signer: regenerate it for this certificate (the app would be killed at launch)"
+    # macOS profiles are .provisionprofile, iOS/visionOS/tvOS ones .mobileprovision.
+    ext=mobileprovision; [[ "$(plist_get "$pl" Platform:0)" != OSX ]] || ext=provisionprofile
     for dir in "${PROFILE_DIRS[@]}"; do
-      mkdir -p "$dir"; dest="$dir/$uuid.provisionprofile"
+      mkdir -p "$dir"; dest="$dir/$uuid.$ext"
       [[ -e "$dest" ]] || printf '%s\n' "$dest" >>"$STATE/profiles"
       cp "$f" "$dest"
     done
