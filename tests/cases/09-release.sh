@@ -25,7 +25,7 @@ check "status outside a git repository: exit 1"
 openssl genpkey -algorithm ed25519 -out "$D/sparkle.pem" 2>/dev/null
 openssl genpkey -algorithm ed25519 -out "$D/other.pem" 2>/dev/null
 PUBKEY="$(openssl pkey -in "$D/sparkle.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
-FEED=https://example.com/appcast.xml
+FEED=https://updates.test-app.dev/appcast.xml
 RAPP="$FX/release/Test App.app"; mkdir -p "$FX/release"
 mk_app "$RAPP" "<key>SUFeedURL</key><string>$FEED</string><key>SUPublicEDKey</key><string>$PUBKEY</string>"
 add_fake_sparkle "$RAPP"
@@ -106,6 +106,13 @@ done
 check "rehearsal: every step marked in the dry-run state only"
 grep -q "Added sync from the tag" "$W/notes/update-notes.md" && grep -q "### Added" "$W/notes/release-notes.md"
 check "rehearsal: notes seeded from the annotated tag"
+# verify-app against the real doctor.sh (the recorder above only proves the call): the rehearsal's
+# app, faked as Developer ID signed, passes every check doctor makes before notarization.
+VKIT="$D/verifykit"; ditto "$SCRIPTS" "$VKIT/scripts"; rm -rf "$VKIT/scripts/__pycache__"
+run env FAKE_DEVID=1 "$SH" "$VKIT/scripts/release.sh" run --dry-run --skip-notarize --only verify-app
+[[ $RC == 0 && "$ERR" == *"codesign --verify --deep --strict"* && "$ERR" == *"SUPublicEDKey present and matches"* && \
+   "$ERR" == *"min macOS"* ]]
+check "verify-app with the real doctor.sh: the rehearsal app passes"
 [[ "$(cat "$W/state-dryrun/vars/build")" == 11 ]] && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" CURRENT_PROJECT_VERSION=11 && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" MARKETING_VERSION=1.1.0 && \
@@ -170,7 +177,7 @@ cd "$ROOT" || exit 2
 REAL="$D/realkit"; ditto "$SCRIPTS" "$REAL/scripts"; rm -rf "$REAL/scripts/__pycache__"
 cd "$REPO" || exit 2
 git -C "$REPO" push -q origin v1.1.0
-PF_ENV=(RELEASE_BRANCH=main GH_REPO=acme/test-app APPCAST_URL=https://updates.test-app.dev/appcast.xml
+PF_ENV=(RELEASE_BRANCH=main GH_REPO=acme/test-app APPCAST_URL="$FEED"
   APPCAST_FILE=first-release-appcast.xml STUB_GH_RELEASE=draft)
 PF_SKIP=toolchain,identity,notary,entitlements,config
 run env "${PF_ENV[@]}" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REAL/scripts/release.sh" run 1.1.0 --dry-run --only preflight --skip-checks "$PF_SKIP"
