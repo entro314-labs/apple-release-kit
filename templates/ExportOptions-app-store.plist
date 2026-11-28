@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Mac App Store export options for:
+  App Store Connect export options (iOS .ipa, Mac App Store .pkg). scripts/build-app.sh --platform ios
+  copies this file and fills in teamID, signingStyle and, for manual signing, the certificate and profiles.
+  By hand:
     xcodebuild -exportArchive -archivePath build/App.xcarchive \
       -exportPath build/mas -exportOptionsPlist ExportOptions-app-store.plist \
       -allowProvisioningUpdates \

@@ -3,7 +3,8 @@
 #   - every signing identity becomes "-" (ad-hoc) and --timestamp is dropped: no certificate is used;
 #   - --check-notarization fails at once (no network);
 #   - with FAKE_DEVID=1, "codesign -dvv" also reports a Developer ID authority, a secure timestamp,
-#     TeamIdentifier=TEAMID and the hardened-runtime flag, as a Developer ID signature would.
+#     TeamIdentifier=TEAMID and the hardened-runtime flag, as a Developer ID signature would;
+#     FAKE_DIST=1 does the same with an Apple Distribution authority (App Store builds).
 args=(); display=0; sign_next=0
 for a in "$@"; do
   if (( sign_next )); then args+=(-); sign_next=0; continue; fi
@@ -15,12 +16,15 @@ for a in "$@"; do
     *) args+=("$a") ;;
   esac
 done
-if (( display )) && [[ "${FAKE_DEVID:-0}" == 1 ]]; then
+if (( display )) && [[ "${FAKE_DEVID:-0}" == 1 || "${FAKE_DIST:-0}" == 1 ]]; then
   out="$(/usr/bin/codesign "${args[@]}" 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
   printf '%s\n' "$out" | sed -E 's/flags=0x[0-9a-f]+\([^)]*\)/flags=0x10000(runtime)/' >&2
-  printf '%s\n' "Authority=Developer ID Application: Test Corp (TEAMID)" \
-    "Authority=Developer ID Certification Authority" "Authority=Apple Root CA" \
-    "Timestamp=Jan 1, 2026 at 00:00:00" "TeamIdentifier=TEAMID" >&2
+  if [[ "${FAKE_DIST:-0}" == 1 ]]; then
+    printf '%s\n' "Authority=Apple Distribution: Test Corp (TEAMID)" "Authority=Apple Worldwide Developer Relations Certification Authority" >&2
+  else
+    printf '%s\n' "Authority=Developer ID Application: Test Corp (TEAMID)" "Authority=Developer ID Certification Authority" >&2
+  fi
+  printf '%s\n' "Authority=Apple Root CA" "Timestamp=Jan 1, 2026 at 00:00:00" "TeamIdentifier=TEAMID" >&2
   exit 0
 fi
 exec /usr/bin/codesign "${args[@]}"

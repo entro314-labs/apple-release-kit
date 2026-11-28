@@ -82,6 +82,16 @@ mk_app() {
   write_info_plist "$app/Contents" "$name" com.example.app APPL "${2:-}"
 }
 
+# mk_ios_app DEST.app — flat (iOS-style) bundle: executable, Info.plist and a placeholder profile.
+mk_ios_app() {
+  local app="$1" name
+  name="$(basename "$app" .app)"
+  rm -rf "$app"; mkdir -p "$app"
+  cp "$FX/bin/tool" "$app/$name"
+  write_info_plist "$app" "$name" com.example.app APPL
+  echo profile > "$app/embedded.mobileprovision"
+}
+
 # add_fake_sparkle APP — a versioned Sparkle.framework (fake binary), ad-hoc signed.
 add_fake_sparkle() {
   local fw="$1/Contents/Frameworks/Sparkle.framework"

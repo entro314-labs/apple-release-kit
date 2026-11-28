@@ -2,9 +2,12 @@
 # Test stub for xcodebuild archive / -exportArchive. Writes each call's arguments, one per line, to
 # $STUB_STATE/xcodebuild.<archive|export>.args. The archive holds a copy of $STUB_APP with the
 # MARKETING_VERSION / CURRENT_PROJECT_VERSION settings applied (STUB_LITERAL=1: left as is).
+# With -destination generic/platform=iOS the archive holds $STUB_IOS_APP instead (a flat iOS-style
+# bundle, signed with $STUB_ENTITLEMENTS when set), and the export writes Payload/<App>.app into
+# <Name>.ipa. The export records the first PATH entry in $STUB_STATE/xcodebuild.export.path.
 set -euo pipefail
-mode=""; archive=""; export_path=""; mv_=""; bn_=""
-for a in "$@"; do case "$a" in archive) mode="archive" ;; -exportArchive) mode="export" ;; esac; done
+mode=""; archive=""; export_path=""; mv_=""; bn_=""; ios=0
+for a in "$@"; do case "$a" in archive) mode="archive" ;; -exportArchive) mode="export" ;; generic/platform=iOS) ios=1 ;; esac; done
 [[ -n "$mode" ]] || { echo "stub xcodebuild: unsupported: $*" >&2; exit 2; }
 printf '%s\n' "$@" > "${STUB_STATE:?STUB_STATE is not set}/xcodebuild.$mode.args"
 while [[ $# -gt 0 ]]; do
@@ -18,6 +21,19 @@ while [[ $# -gt 0 ]]; do
 done
 case "$mode" in
   archive)
+    if (( ios )); then
+      app="$archive/Products/Applications/$(basename "${STUB_IOS_APP:?STUB_IOS_APP is not set}")"
+      mkdir -p "$archive/Products/Applications" "$archive/dSYMs/x.dSYM"
+      /usr/bin/ditto "$STUB_IOS_APP" "$app"
+      [[ -z "$mv_" ]] || /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $mv_" "$app/Info.plist"
+      [[ -z "$bn_" ]] || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bn_" "$app/Info.plist"
+      if [[ -n "${STUB_ENTITLEMENTS:-}" ]]; then
+        /usr/bin/codesign --force --sign - --entitlements "$STUB_ENTITLEMENTS" "$app" 2>/dev/null
+      else
+        /usr/bin/codesign --force --sign - "$app" 2>/dev/null
+      fi
+      echo "** ARCHIVE SUCCEEDED **"; exit 0
+    fi
     app="$archive/Products/Applications/$(basename "${STUB_APP:?STUB_APP is not set}")"
     mkdir -p "$archive/Products/Applications" "$archive/dSYMs"
     /usr/bin/ditto "$STUB_APP" "$app"
@@ -28,7 +44,15 @@ case "$mode" in
     /usr/bin/codesign --force --sign - "$app" 2>/dev/null
     echo "** ARCHIVE SUCCEEDED **" ;;
   export)
+    printf '%s\n' "${PATH%%:*}" > "$STUB_STATE/xcodebuild.export.path"
     mkdir -p "$export_path"
-    for a in "$archive"/Products/Applications/*.app; do /usr/bin/ditto "$a" "$export_path/$(basename "$a")"; done
+    for a in "$archive"/Products/Applications/*.app; do
+      if [[ -d "$a/Contents" ]]; then
+        /usr/bin/ditto "$a" "$export_path/$(basename "$a")"
+      else
+        p="$(mktemp -d)"; mkdir -p "$p/Payload"; /usr/bin/ditto "$a" "$p/Payload/$(basename "$a")"
+        /usr/bin/ditto -c -k --keepParent "$p/Payload" "$export_path/$(basename "$a" .app).ipa"; rm -rf "$p"
+      fi
+    done
     echo "** EXPORT SUCCEEDED **" ;;
 esac

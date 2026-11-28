@@ -5,9 +5,11 @@
 #             developer-id ExportOptions.plist generated from templates/ → <out>/<Name>.app
 #   swiftpm:  swift build per architecture → lipo → .app assembly (Info.plist, resources,
 #             frameworks) → scripts/sign.sh → <out>/<Name>.app
+#   xcode, --platform ios:  xcodebuild archive (generic iOS destination) → -exportArchive with an
+#             app-store-connect ExportOptions.plist → <out>/<Name>.ipa (upload: upload-app-store.sh)
 #
 # Versions passed with --version/--build are injected, then read back from the built Info.plist;
-# a mismatch is a hard failure. Prints the .app path as the last line on stdout.
+# a mismatch is a hard failure. Prints the .app (or .ipa) path as the last line on stdout.
 # Bash 3.2 compatible (macOS /bin/bash).
 set -euo pipefail
 
@@ -20,14 +22,17 @@ VERSION_RE='^[0-9]+(\.[0-9]+){0,2}$'   # at most three period-separated integers
 
 usage() {
   cat <<'EOF'
-Usage: build-app.sh --kind xcode|swiftpm --out DIR [--version V] [--build N] [--universal]
+Usage: build-app.sh --kind xcode|swiftpm --out DIR [--platform macos|ios] [--version V] [--build N] [--universal]
 
-  --kind xcode     archive (Release) + exportArchive with method developer-id
-  --kind swiftpm   swift build per arch + lipo + bundle assembly + scripts/sign.sh
+  --kind xcode     archive (Release) + exportArchive: method developer-id (macOS) or
+                   app-store-connect (iOS)
+  --kind swiftpm   swift build per arch + lipo + bundle assembly + scripts/sign.sh (macOS only)
+  --platform P     macos (default) or ios. ios needs --kind xcode and produces DIR/<Name>.ipa;
+                   prepare a Capacitor/Expo/React Native project first with prepare-ios.sh
   --out DIR        output directory; the app lands at DIR/<Name>.app (replaced, never merged)
   --version V      CFBundleShortVersionString / MARKETING_VERSION, e.g. 1.4.2 (max 3 integers)
   --build N        CFBundleVersion / CURRENT_PROJECT_VERSION, e.g. 142 (must increase every release)
-  --universal      arm64 + x86_64; every Mach-O in the bundle is checked for both slices
+  --universal      arm64 + x86_64; every Mach-O in the bundle is checked for both slices (macOS)
   -h, --help       this text
 
 Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./release.env):
@@ -44,6 +49,12 @@ Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./releas
                           → ExportOptions provisioningProfiles (targets with restricted entitlements)
            NOTARY_KEY_PATH/NOTARY_KEY_ID/NOTARY_ISSUER  App Store Connect team API key; with
                           automatic signing these are passed as -authenticationKey* (CI, no Xcode login)
+  ios      Archive signing is the project's own (CODE_SIGN_* are never overridden: on the command
+           line they would apply to every target, CocoaPods and SwiftPM targets included).
+           EXPORT_PROVISIONING_PROFILES set → manual export with those App Store profiles and
+                          DISTRIBUTION_IDENTITY (default "Apple Distribution");
+                          unset → automatic export (-allowProvisioningUpdates, plus the
+                          NOTARY_KEY_* App Store Connect API key when all three are set)
   swiftpm  PACKAGE_PATH   package root (default .)
            SWIFT_PRODUCT  executable product (default APP_NAME); becomes CFBundleExecutable
            INFO_PLIST     Info.plist template (optional; keys below are always set by this script)
@@ -54,10 +65,11 @@ Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./releas
 
 Outputs in DIR: <Name>.app, logs/*.log, and dSYMs (xcode: <Name>-dSYMs.zip from the archive;
 swiftpm: <Name>.app.dSYM). xcode also keeps xcode/<Scheme>.xcarchive and xcode/ExportOptions.plist.
+iOS: <Name>.ipa instead of the .app.
 EOF
 }
 
-KIND="" OUT="" VERSION="" BUILD="" UNIVERSAL=0
+KIND="" OUT="" VERSION="" BUILD="" UNIVERSAL=0 PLATFORM=macos
 need_val() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -65,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --out)       need_val "$@"; OUT="$2"; shift 2 ;;
     --version)   need_val "$@"; VERSION="$2"; shift 2 ;;
     --build)     need_val "$@"; BUILD="$2"; shift 2 ;;
+    --platform)  need_val "$@"; PLATFORM="$2"; shift 2 ;;
     --universal) UNIVERSAL=1; shift ;;
     -h|--help)   usage; exit 0 ;;
     *)           die "unknown argument: $1 (see --help)" ;;
@@ -75,6 +88,12 @@ load_env "${RELEASE_ENV:-release.env}"
 
 case "$KIND" in xcode|swiftpm) ;; "") die "--kind is required (xcode|swiftpm)" ;; *) die "bad --kind: $KIND" ;; esac
 [[ -n "$OUT" ]] || die "--out is required"
+case "$PLATFORM" in
+  macos) ;;
+  ios)   [[ "$KIND" == xcode ]] || die "--platform ios needs --kind xcode"
+         (( ! UNIVERSAL )) || die "--universal is macOS-only (iOS archives are arm64)" ;;
+  *)     die "bad --platform: $PLATFORM (macos|ios)" ;;
+esac
 [[ -z "$VERSION" || "$VERSION" =~ $VERSION_RE ]] || die "--version '$VERSION': use at most three period-separated integers (e.g. 1.4.2)"
 [[ -z "$BUILD" || "$BUILD" =~ $VERSION_RE ]] || die "--build '$BUILD': use an integer (or at most three period-separated integers)"
 if [[ -n "${ENTITLEMENTS:-}" && ! -f "${ENTITLEMENTS:-}" ]]; then die "ENTITLEMENTS file not found: $ENTITLEMENTS"; fi
@@ -145,13 +164,9 @@ check_universal() {
   ok "every Mach-O in $(basename "$1") has arm64 + x86_64"
 }
 
-# verify_app APP — read versions back, check identity/archs, verify the seal.
-verify_app() {
-  local app="$1" info exe_name got_v got_b got_id out
-  info="$app/Contents/Info.plist"
-  [[ -f "$info" ]] || die "no Info.plist in $app"
-  exe_name="$(plist_get "$info" CFBundleExecutable)"
-  [[ -n "$exe_name" && -f "$app/Contents/MacOS/$exe_name" ]] || die "CFBundleExecutable '$exe_name' not found in $app/Contents/MacOS"
+# check_versions INFO_PLIST — the built versions and identifier must be what was asked for.
+check_versions() {
+  local info="$1" got_v got_b got_id
   got_v="$(plist_get "$info" CFBundleShortVersionString)"
   got_b="$(plist_get "$info" CFBundleVersion)"
   got_id="$(plist_get "$info" CFBundleIdentifier)"
@@ -160,18 +175,96 @@ verify_app() {
   [[ -z "$BUILD" || "$got_b" == "$BUILD" ]] || die "built CFBundleVersion is '$got_b', expected '$BUILD' (Info.plist must use \$(CURRENT_PROJECT_VERSION), not a literal)"
   [[ "$got_v" =~ $VERSION_RE ]] || die "built CFBundleShortVersionString '$got_v' is not at most three period-separated integers"
   [[ -z "${BUNDLE_ID:-}" || "$got_id" == "$BUNDLE_ID" ]] || die "built CFBundleIdentifier is '$got_id', expected '$BUNDLE_ID'"
+  REPLY="$got_v ($got_b) $got_id"
+}
+
+# verify_app APP — read versions back, check identity/archs, verify the seal.
+verify_app() {
+  local app="$1" info exe_name out
+  info="$app/Contents/Info.plist"
+  [[ -f "$info" ]] || die "no Info.plist in $app"
+  exe_name="$(plist_get "$info" CFBundleExecutable)"
+  [[ -n "$exe_name" && -f "$app/Contents/MacOS/$exe_name" ]] || die "CFBundleExecutable '$exe_name' not found in $app/Contents/MacOS"
+  check_versions "$info"
   if (( UNIVERSAL )); then check_universal "$app"; fi
   out="$(codesign --verify --strict --verbose=2 "$app" 2>&1)" || { printf '%s\n' "$out" >&2; die "codesign --verify --strict failed for $app"; }
-  ok "$(basename "$app") $got_v ($got_b) $got_id [$(lipo -archs "$app/Contents/MacOS/$exe_name")]"
+  ok "$(basename "$app") $REPLY [$(lipo -archs "$app/Contents/MacOS/$exe_name")]"
+}
+
+# verify_ipa IPA — unpack, read versions back, and require an App Store distribution signature:
+# an Apple/iPhone Distribution authority, an embedded profile, and no get-task-allow (which only a
+# development profile grants, and App Store Connect rejects).
+verify_ipa() {
+  local ipa="$1" x apps app out ents re='get-task-allow</key>[[:space:]]*<true'
+  x="$WORK/ipa"; rm -rf "$x"; mkdir -p "$x"
+  ditto -x -k "$ipa" "$x" || die "cannot unpack $ipa"
+  apps=("$x"/Payload/*.app)
+  [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || die "$ipa does not hold exactly one Payload/*.app"
+  app="${apps[0]}"
+  [[ -f "$app/Info.plist" ]] || die "no Info.plist in $(basename "$app")"
+  check_versions "$app/Info.plist"
+  [[ -f "$app/embedded.mobileprovision" ]] || die "$(basename "$app") has no embedded.mobileprovision"
+  out="$(codesign --verify --strict --verbose=2 "$app" 2>&1)" || { printf '%s\n' "$out" >&2; die "codesign --verify --strict failed for $(basename "$app")"; }
+  out="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed for $(basename "$app")"
+  contains "$out" "Authority=Apple Distribution" || contains "$out" "Authority=iPhone Distribution" \
+    || die "$(basename "$app") is not signed for distribution (Apple Distribution); check the export signing"
+  ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
+  if [[ "$ents" =~ $re ]]; then
+    die "$(basename "$app") carries get-task-allow=true (a development profile); export with an App Store profile"
+  fi
+  ok "$(basename "$ipa") $REPLY"
+}
+
+# xcode_source — XC_SRC=(-project P | -workspace W) from PROJECT or WORKSPACE (exactly one).
+xcode_source() {
+  if [[ -n "${PROJECT:-}" && -n "${WORKSPACE:-}" ]]; then die "set PROJECT or WORKSPACE, not both"
+  elif [[ -n "${WORKSPACE:-}" ]]; then [[ -d "$WORKSPACE" ]] || die "WORKSPACE not found: $WORKSPACE"; XC_SRC=(-workspace "$WORKSPACE")
+  elif [[ -n "${PROJECT:-}" ]]; then [[ -d "$PROJECT" ]] || die "PROJECT not found: $PROJECT"; XC_SRC=(-project "$PROJECT")
+  else die "missing configuration: PROJECT or WORKSPACE"; fi
+}
+
+# add_profiles OPTS — EXPORT_PROVISIONING_PROFILES="com.example.app=Profile Name;com.example.app.ext=Other"
+# into ExportOptions provisioningProfiles. Manual signing needs the explicit mapping for every target
+# that carries a profile.
+add_profiles() {
+  local opts="$1" pair pairs=()
+  [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]] || return 0
+  "$PB" -c "Add :provisioningProfiles dict" "$opts" 2>/dev/null || true
+  IFS=';' read -r -a pairs <<<"$EXPORT_PROVISIONING_PROFILES"
+  for pair in ${pairs[@]+"${pairs[@]}"}; do
+    [[ "$pair" == *=* ]] || die "EXPORT_PROVISIONING_PROFILES: expected bundleid=profile, got: $pair"
+    "$PB" -c "Add :provisioningProfiles:${pair%%=*} string ${pair#*=}" "$opts"
+  done
+}
+
+# xcode_export ARCHIVE DIR OPTS [ARGS...] — -exportArchive with /usr/bin first on PATH: the export's
+# IPA/symbols step calls rsync with macOS openrsync options, and a Homebrew GNU rsync earlier on PATH
+# fails it with "rsync: --extended-attributes: unknown option".
+xcode_export() {
+  local archive="$1" dir="$2" opts="$3" xcb
+  shift 3
+  xcb="$(command -v xcodebuild)"
+  rm -rf "$dir"
+  run_logged xcode-export env PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$xcb" -exportArchive \
+    -archivePath "$archive" -exportPath "$dir" -exportOptionsPlist "$opts" "$@"
+}
+
+# zip_dsyms ARCHIVE NAME — OUT/NAME-dSYMs.zip from the archive's dSYMs, for crash symbolication.
+zip_dsyms() {
+  local dsyms="$1/dSYMs"
+  if [[ -d "$dsyms" && -n "$(ls -A "$dsyms")" ]]; then
+    rm -f "$OUT/$2-dSYMs.zip"
+    ditto -c -k --keepParent "$dsyms" "$OUT/$2-dSYMs.zip"
+    ok "dSYMs: $OUT/$2-dSYMs.zip"
+  else
+    warn "archive has no dSYMs (set DEBUG_INFORMATION_FORMAT=dwarf-with-dsym for Release)"
+  fi
 }
 
 build_xcode() {
-  local src=() settings=() auth=() style archive opts exportdir apps name app out dsyms
+  local settings=() auth=() style archive opts exportdir apps name app out
   require_vars SCHEME TEAM_ID
-  if [[ -n "${PROJECT:-}" && -n "${WORKSPACE:-}" ]]; then die "set PROJECT or WORKSPACE, not both"
-  elif [[ -n "${WORKSPACE:-}" ]]; then [[ -d "$WORKSPACE" ]] || die "WORKSPACE not found: $WORKSPACE"; src=(-workspace "$WORKSPACE")
-  elif [[ -n "${PROJECT:-}" ]]; then [[ -d "$PROJECT" ]] || die "PROJECT not found: $PROJECT"; src=(-project "$PROJECT")
-  else die "missing configuration: PROJECT or WORKSPACE"; fi
+  xcode_source
   resolve_developer_dir
   need_cmd xcodebuild lipo plutil ditto codesign
 
@@ -200,7 +293,7 @@ build_xcode() {
   mkdir -p "$OUT/xcode"
   archive="$OUT/xcode/$SCHEME.xcarchive"
   rm -rf "$archive"
-  run_logged xcode-archive xcodebuild archive "${src[@]}" -scheme "$SCHEME" -configuration Release \
+  run_logged xcode-archive xcodebuild archive "${XC_SRC[@]}" -scheme "$SCHEME" -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$archive" -derivedDataPath "$OUT/xcode/DerivedData" \
     ${auth[@]+"${auth[@]}"} "${settings[@]}"
   [[ -d "$archive/Products/Applications" ]] || die "archive has no Products/Applications (SKIP_INSTALL=YES on the app target, or not an app scheme?)"
@@ -212,26 +305,15 @@ build_xcode() {
   "$PB" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
     "$PB" -c "Set :signingCertificate \"$SIGN_IDENTITY\"" "$opts"
-    # EXPORT_PROVISIONING_PROFILES="com.example.app=Profile Name;com.example.app.ext=Other" for targets
-    # with restricted entitlements (iCloud, push, ...); manual signing needs the explicit mapping.
-    if [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]]; then
-      "$PB" -c "Add :provisioningProfiles dict" "$opts" 2>/dev/null || true
-      local pair pairs=()
-      IFS=';' read -r -a pairs <<<"$EXPORT_PROVISIONING_PROFILES"
-      for pair in ${pairs[@]+"${pairs[@]}"}; do
-        [[ "$pair" == *=* ]] || die "EXPORT_PROVISIONING_PROFILES: expected bundleid=profile, got: $pair"
-        "$PB" -c "Add :provisioningProfiles:${pair%%=*} string ${pair#*=}" "$opts"
-      done
-    fi
+    # Targets with restricted entitlements (iCloud, push, ...) need a Developer ID profile each.
+    add_profiles "$opts"
   else
     "$PB" -c "Delete :signingCertificate" "$opts"   # manual-only key
   fi
   plutil -lint "$opts" >/dev/null || die "generated $opts is not a valid plist"
 
   exportdir="$OUT/xcode/export"
-  rm -rf "$exportdir"
-  run_logged xcode-export xcodebuild -exportArchive -archivePath "$archive" -exportPath "$exportdir" \
-    -exportOptionsPlist "$opts" ${auth[@]+"${auth[@]}"}
+  xcode_export "$archive" "$exportdir" "$opts" ${auth[@]+"${auth[@]}"}
 
   apps=("$exportdir"/*.app)
   [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || die "expected exactly one .app in $exportdir"
@@ -246,15 +328,68 @@ build_xcode() {
   contains "$out" "Authority=Developer ID Application" || die "export is not signed by a Developer ID Application certificate"
   [[ "$out" =~ flags=0x[0-9a-f]+\([^\)]*runtime ]] || die "export lacks the hardened runtime (set ENABLE_HARDENED_RUNTIME=YES on every target)"
 
-  dsyms="$archive/dSYMs"
-  if [[ -d "$dsyms" && -n "$(ls -A "$dsyms")" ]]; then
-    rm -f "$OUT/$name-dSYMs.zip"
-    ditto -c -k --keepParent "$dsyms" "$OUT/$name-dSYMs.zip"
-    ok "dSYMs: $OUT/$name-dSYMs.zip"
-  else
-    warn "archive has no dSYMs (set DEBUG_INFORMATION_FORMAT=dwarf-with-dsym for Release)"
-  fi
+  zip_dsyms "$archive" "$name"
   printf '%s\n' "$app"
+}
+
+build_ios() {
+  local settings=() auth=() style archive opts exportdir ipas name ipa
+  require_vars SCHEME TEAM_ID
+  xcode_source
+  resolve_developer_dir
+  need_cmd xcodebuild plutil ditto codesign
+  case "${DISTRIBUTION_IDENTITY:-}" in
+    *"Developer ID"*) die "DISTRIBUTION_IDENTITY is a Developer ID certificate; App Store builds need Apple Distribution" ;;
+  esac
+
+  # The archive is signed as the project says; only the export's signing is chosen here.
+  if [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]]; then
+    style=manual
+  else
+    style=automatic
+    auth=(-allowProvisioningUpdates)
+    if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
+      auth+=(-authenticationKeyPath "$NOTARY_KEY_PATH" -authenticationKeyID "$NOTARY_KEY_ID" -authenticationKeyIssuerID "$NOTARY_ISSUER")
+    fi
+    log "EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $TEAM_ID"
+  fi
+
+  settings=("DEVELOPMENT_TEAM=$TEAM_ID")
+  if [[ -n "$VERSION" ]]; then settings+=("MARKETING_VERSION=$VERSION"); fi
+  if [[ -n "$BUILD" ]]; then settings+=("CURRENT_PROJECT_VERSION=$BUILD"); fi
+
+  mkdir -p "$OUT/xcode"
+  archive="$OUT/xcode/$SCHEME.xcarchive"
+  rm -rf "$archive"
+  run_logged xcode-archive xcodebuild archive "${XC_SRC[@]}" -scheme "$SCHEME" -configuration Release \
+    -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$OUT/xcode/DerivedData" \
+    ${auth[@]+"${auth[@]}"} "${settings[@]}"
+  [[ -d "$archive/Products/Applications" ]] || die "archive has no Products/Applications (SKIP_INSTALL=YES on the app target, or not an app scheme?)"
+
+  [[ -f "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" ]] || die "missing templates/ExportOptions-app-store.plist"
+  opts="$OUT/xcode/ExportOptions.plist"
+  cp "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" "$opts"
+  "$PB" -c "Set :teamID \"$TEAM_ID\"" "$opts"
+  "$PB" -c "Set :signingStyle $style" "$opts"
+  if [[ "$style" == manual ]]; then
+    "$PB" -c "Add :signingCertificate string ${DISTRIBUTION_IDENTITY:-Apple Distribution}" "$opts"
+    add_profiles "$opts"
+  fi
+  plutil -lint "$opts" >/dev/null || die "generated $opts is not a valid plist"
+
+  exportdir="$OUT/xcode/export"
+  xcode_export "$archive" "$exportdir" "$opts" ${auth[@]+"${auth[@]}"}
+
+  ipas=("$exportdir"/*.ipa)
+  [[ ${#ipas[@]} -eq 1 && -f "${ipas[0]}" ]] || die "expected exactly one .ipa in $exportdir"
+  name="$(basename "${ipas[0]}" .ipa)"
+  ipa="$OUT/$name.ipa"
+  rm -f "$ipa"
+  mv "${ipas[0]}" "$ipa"
+
+  verify_ipa "$ipa"
+  zip_dsyms "$archive" "$name"
+  printf '%s\n' "$ipa"
 }
 
 # merge_slices DIR — dylibs/framework binaries copied from the arm64 build get the x86_64 slice added
@@ -389,6 +524,6 @@ build_swiftpm() {
 }
 
 case "$KIND" in
-  xcode)   build_xcode ;;
+  xcode)   if [[ "$PLATFORM" == ios ]]; then build_ios; else build_xcode; fi ;;
   swiftpm) build_swiftpm ;;
 esac

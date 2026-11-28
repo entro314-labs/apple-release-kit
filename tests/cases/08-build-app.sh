@@ -83,3 +83,54 @@ check "PROJECT and WORKSPACE together: refused"
 run "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/v" --version 1.2.3.4
 [[ $RC == 1 && "$ERR" == *"at most three period-separated integers"* ]]
 check "four-part --version: refused"
+# --platform ios: generic iOS archive, app-store-connect export to an .ipa, distribution checks.
+export STUB_IOS_APP="$FX/xcode-ios/MobileApp.app"
+mkdir -p "$FX/xcode-ios"; mk_ios_app "$STUB_IOS_APP"
+XP="$STUB_STATE/xcodebuild.export.path"
+IOS_ENV=(APP_NAME=MobileApp BUNDLE_ID=com.example.app TEAM_ID=TEAMID SCHEME=App PROJECT="$D/Fake.xcodeproj" FAKE_DIST=1)
+rm -f "$XA" "$XE" "$XP"
+run env "${IOS_ENV[@]}" SIGN_IDENTITY="$DEVID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios" --version 2.3.4 --build 77
+O="$D/ios/xcode/ExportOptions.plist"
+[[ $RC == 0 && "$(last_line "$OUT")" == "$D/ios/MobileApp.ipa" && -f "$D/ios/MobileApp.ipa" ]]
+check "ios automatic: exit 0, .ipa path printed last"
+has_arg "$XA" generic/platform=iOS && has_arg "$XA" DEVELOPMENT_TEAM=TEAMID && \
+  has_arg "$XA" MARKETING_VERSION=2.3.4 && has_arg "$XA" CURRENT_PROJECT_VERSION=77
+check "ios: archive for generic iOS with team and versions"
+! grep -qE '^(CODE_SIGN_STYLE|CODE_SIGN_IDENTITY|ENABLE_HARDENED_RUNTIME|ARCHS)=' "$XA"
+check "ios: no signing, hardened-runtime or arch overrides on the archive (they would hit Pods/SPM targets)"
+has_arg "$XA" -allowProvisioningUpdates && has_arg "$XE" -allowProvisioningUpdates
+check "ios automatic: -allowProvisioningUpdates on archive and export"
+[[ "$(plist_value "$O" method)" == app-store-connect && "$(plist_value "$O" signingStyle)" == automatic && \
+  "$(plist_value "$O" teamID)" == TEAMID && -z "$(plist_value "$O" signingCertificate)" && \
+  "$(plist_value "$O" manageAppVersionAndBuildNumber)" == false ]]
+check "ios automatic: ExportOptions app-store-connect, automatic, team, build number left alone, SIGN_IDENTITY ignored"
+[[ "$(cat "$XP")" == /usr/bin ]]
+check "ios: export runs with /usr/bin first on PATH (Homebrew rsync breaks the IPA step)"
+mkdir -p "$D/ios-x" && ditto -x -k "$D/ios/MobileApp.ipa" "$D/ios-x" && \
+  [[ "$(plist_value "$D/ios-x/Payload/MobileApp.app/Info.plist" CFBundleShortVersionString)" == 2.3.4 && \
+     "$(plist_value "$D/ios-x/Payload/MobileApp.app/Info.plist" CFBundleVersion)" == 77 && -f "$D/ios/MobileApp-dSYMs.zip" ]]
+check "ios: versions inside the .ipa, dSYMs zipped"
+rm -f "$XA" "$XE"
+run env "${IOS_ENV[@]}" EXPORT_PROVISIONING_PROFILES="com.example.app=App Store Profile" \
+  "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-manual"
+O="$D/ios-manual/xcode/ExportOptions.plist"
+[[ $RC == 0 && "$(plist_value "$O" signingStyle)" == manual && "$(plist_value "$O" signingCertificate)" == "Apple Distribution" && \
+  "$(plist_value "$O" provisioningProfiles:com.example.app)" == "App Store Profile" ]] && \
+  ! has_arg "$XA" -allowProvisioningUpdates && ! has_arg "$XE" -allowProvisioningUpdates
+check "ios manual: Apple Distribution + profile mapping, no automatic provisioning"
+run env "${IOS_ENV[@]}" FAKE_DIST=0 "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-nodist"
+[[ $RC == 1 && "$ERR" == *"not signed for distribution"* ]]
+check "ios: export without a distribution signature refused"
+printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>' > "$FX/gta.plist"
+run env "${IOS_ENV[@]}" STUB_ENTITLEMENTS="$FX/gta.plist" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-dev"
+[[ $RC == 1 && "$ERR" == *"get-task-allow=true"* ]]
+check "ios: development-profile entitlement (get-task-allow) refused"
+run env "${IOS_ENV[@]}" DISTRIBUTION_IDENTITY="$DEVID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-devid"
+[[ $RC == 1 && "$ERR" == *"App Store builds need Apple Distribution"* ]]
+check "ios: a Developer ID DISTRIBUTION_IDENTITY refused"
+run "$SH" "$SCRIPTS/build-app.sh" --kind swiftpm --platform ios --out "$D/x"
+[[ $RC == 1 && "$ERR" == *"--platform ios needs --kind xcode"* ]]
+check "ios with --kind swiftpm refused"
+run "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --universal --out "$D/x"
+[[ $RC == 1 && "$ERR" == *"--universal is macOS-only"* ]]
+check "ios with --universal refused"
