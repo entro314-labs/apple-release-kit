@@ -82,6 +82,8 @@ check "rehearsal: every step marked in the dry-run state only"
 check "rehearsal: build 11 (published 10 + 1) built through build-app.sh with manual signing"
 grep -qx "doctor.sh preflight --version 1.1.0 --public --appcast appcast.xml --remote origin --tag-prefix v --skip scripts env=$REPO/release.env" "$STUB_STATE/calls.log"
 check "rehearsal: doctor is the whole preflight (git, gh, feed, Sparkle key included), RELEASE_ENV exported"
+grep -qx "doctor.sh verify $W/dryrun/build/Test App.app --version 1.1.0 --build 11 --archs arm64 x86_64 --allow-unnotarized --no-smoke env=$REPO/release.env" "$STUB_STATE/calls.log"
+check "rehearsal: verify-app is doctor.sh verify with the version, build and release.env's architectures"
 P="$W/dryrun/appcast-preview.xml"
 run python3 "$SCRIPTS/appcast.py" check --appcast "$P" --build 11 --url "https://github.com/OWNER/REPO/releases/download/v1.1.0/Test-App-1.1.0.dmg" \
   --length "$(stat -f%z "$W/dryrun/Test-App-1.1.0.dmg")" --signature "$(cat "$W/state-dryrun/vars/sig")"

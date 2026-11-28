@@ -20,7 +20,7 @@ usage() {
   cat <<'EOF'
 Usage:
   doctor.sh preflight [--version V] [--build N] [--public] [options]
-  doctor.sh verify ARTIFACT... [options]        ARTIFACT: .app | .zip | .dmg | .pkg | Mach-O
+  doctor.sh verify ARTIFACT... [options]        ARTIFACT: .app | .zip | .app.tar.gz | .dmg | .pkg | Mach-O
 
 preflight checks (all run; every failure is reported with a fix):
   toolchain     full Xcode selected, license/first launch done, notarytool/stapler, CLI tools
@@ -46,7 +46,7 @@ preflight options:
   --tag-prefix P       tag prefix (env TAG_PREFIX, default v)
 
 verify checks (per artifact, exactly as a user receives it):
-  zip: ditto -x -k into a temp dir. dmg: hdiutil verify, signature, staple, spctl, mount
+  zip: ditto -x -k into a temp dir. .app.tar.gz (Tauri updater): tar -xzf. dmg: hdiutil verify, signature, staple, spctl, mount
   read-only. pkg: pkgutil --check-signature, staple, spctl -t install, expand the payload.
   Every .app found: codesign --verify --deep --strict, Developer ID authority + team, hardened
   runtime, secure timestamp (main and nested code), embedded entitlements (expected keys, no
@@ -847,6 +847,20 @@ verify_macho() {
   else gate "$ALLOW_UNNOTARIZED" "$label: online notarization check failed (not notarized, or no network)"; indent "$out" 2; fi
 }
 
+# verify_tarball ARCHIVE — a Tauri updater .app.tar.gz: extract it as the updater does, then check
+# the app inside exactly like one from a zip (tar keeps the bundle's symlinks and modes).
+verify_tarball() {
+  local tgz="$1" dest out n=0 f
+  dest="$WORK/tgz.$RANDOM$RANDOM"; mkdir -p "$dest"
+  log "tarball: $tgz"
+  if ! out="$(tar -xzf "$tgz" -C "$dest" 2>&1)"; then bad "$(basename "$tgz"): tar cannot extract it"; indent "$out" 3; return 0; fi
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    n=$((n + 1)); verify_app "$f" 1
+  done <<< "$(find "$dest" -maxdepth 2 -type d -name '*.app' -prune)"
+  (( n > 0 )) || bad "$(basename "$tgz"): no .app inside"
+}
+
 verify_zip() {
   local zip="$1" dest out n=0 f
   dest="$WORK/zip.$RANDOM$RANDOM"; mkdir -p "$dest"
@@ -1005,10 +1019,11 @@ run_verify() {
     case "$kind" in
       app) verify_app "$a" 1 ;;
       zip) verify_zip "$a" ;;
+      tarball) verify_tarball "$a" ;;
       dmg) verify_dmg "$a" ;;
       pkg) verify_pkg "$a" ;;
       macho) verify_macho "$a" ;;
-      *) bad "unknown artifact type: $a (expected .app, .zip, .dmg, .pkg or Mach-O)" ;;
+      *) bad "unknown artifact type: $a (expected .app, .zip, .app.tar.gz, .dmg, .pkg or Mach-O)" ;;
     esac
   done
 }

@@ -11,7 +11,7 @@
 #   bump             choose the build number: newest published sparkle:version + 1 (or --build N)
 #   notes            seed release notes; GATE: stops (exit 3) until the draft sentinel is removed
 #   build            build-app.sh --version VERSION --build N (version injected at build time)
-#   verify-app       signature, hardened runtime, timestamp, entitlements, Info.plist read-back
+#   verify-app       doctor.sh verify on the built app (not yet notarized), Sparkle embedded, min macOS
 #   notarize-app     notarize.sh APP (zip, submit, staple the .app)
 #   dmg              make-dmg.sh from the stapled app, signed with APPLE_SIGNING_IDENTITY
 #   notarize-dmg     notarize.sh DMG (its own submission; staple the DMG)
@@ -285,47 +285,23 @@ step_build() {
 }
 
 step_verify_app() {
-    local app info build sig ents exe archs v
+    local app info build v archs=(--archs any)
     var_req app build; app="$REPLY"
     var_req build bump; build="$REPLY"
     info="$app/Contents/Info.plist"
     [[ -f "$info" ]] || die "no Info.plist in $app"
-
-    codesign --verify --deep --strict --verbose=2 "$app" >&2 || die "codesign --verify --deep --strict failed"
-    # -dvv prints the Authority lines; capture, then match (never pipe into grep -q under pipefail).
-    sig="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed: $sig"
-    if [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]]; then
-        contains "$sig" "Authority=$APPLE_SIGNING_IDENTITY" || die "not signed by '$APPLE_SIGNING_IDENTITY'"
-    else
-        contains "$sig" "Authority=Developer ID Application:" || die "not signed with a Developer ID Application certificate"
-    fi
-    contains "$sig" "TeamIdentifier=$APPLE_TEAM_ID" || die "TeamIdentifier is not $APPLE_TEAM_ID"
-    contains "$sig" "(runtime)" || die "hardened runtime is not enabled (codesign --options runtime)"
-    contains "$sig" "Timestamp=" || die "no secure timestamp (codesign --timestamp)"
-    ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
-    if contains "$ents" "com.apple.security.get-task-allow"; then
-        die "com.apple.security.get-task-allow is set (debug entitlement); notarization rejects it"
-    fi
-    ok "Developer ID ($APPLE_TEAM_ID), hardened runtime, secure timestamp, no debug entitlement"
-
+    # doctor.sh verify is the one app check: seal, Developer ID + team, runtime and timestamp on the
+    # app and nested code, entitlements, architectures, linkage, versions, bundle id, SUFeedURL and
+    # SUPublicEDKey. The app is not notarized yet, and launching it is not part of a release.
+    if [[ "$UNIVERSAL" == 1 ]]; then archs=(--archs "arm64 x86_64"); fi
+    "$HERE/doctor.sh" verify "$app" --version "$VERSION" --build "$build" "${archs[@]}" \
+        --allow-unnotarized --no-smoke >&2 || die "doctor.sh verify failed on $app"
+    # What only a Sparkle release needs on top.
     [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || die "Sparkle.framework is not embedded"
-    codesign --verify --strict "$app/Contents/Frameworks/Sparkle.framework" >&2 || die "Sparkle.framework signature is broken"
-
-    v="$(plist_get "$info" CFBundleShortVersionString)"; [[ "$v" == "$VERSION" ]] || die "CFBundleShortVersionString is '$v', expected $VERSION"
-    v="$(plist_get "$info" CFBundleVersion)"; [[ "$v" == "$build" ]] || die "CFBundleVersion is '$v', expected $build"
-    v="$(plist_get "$info" CFBundleIdentifier)"; [[ "$v" == "$BUNDLE_ID" ]] || die "CFBundleIdentifier is '$v', expected $BUNDLE_ID"
-    v="$(plist_get "$info" SUFeedURL)"; [[ "$v" == "$APPCAST_URL" ]] || die "SUFeedURL is '$v', expected $APPCAST_URL"
-    v="$(plist_get "$info" SUPublicEDKey)"; [[ "$v" == "$SPARKLE_PUBLIC_KEY" ]] || die "SUPublicEDKey is '$v', expected SPARKLE_PUBLIC_KEY"
     v="$(plist_get "$info" LSMinimumSystemVersion)"; [[ -n "$v" ]] || die "LSMinimumSystemVersion missing"
     # Read from the artifact, never hardcode: a stale value offers the update to Macs that cannot run it.
     var_set minos "$v"
-
-    if [[ "$UNIVERSAL" == 1 ]]; then
-        exe="$(plist_get "$info" CFBundleExecutable)"
-        archs="$(lipo -archs "$app/Contents/MacOS/$exe" 2>&1)" || die "lipo failed: $archs"
-        [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || die "not universal: $archs"
-    fi
-    ok "$VERSION (build $build), min macOS $(var_get minos), feed URL and public key match"
+    ok "$VERSION (build $build), min macOS $v"
 }
 
 step_notarize_app() {

@@ -25,6 +25,16 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$D/TestApp.zip"
 run "$SH" "$SCRIPTS/doctor.sh" verify "$D/TestApp.zip" "${ALLOW[@]}" --no-smoke
 [[ $RC == 0 ]]
 check "zip (as users unpack it) with allow flags: passes"
+( cd "$(dirname "$APP")" && tar -czf "$D/TestApp.app.tar.gz" "$(basename "$APP")" )
+run "$SH" "$SCRIPTS/doctor.sh" verify "$D/TestApp.app.tar.gz" "${ALLOW[@]}" --no-smoke --version 1.0
+[[ $RC == 0 && "$ERR" == *"tarball: $D/TestApp.app.tar.gz"* && "$ERR" == *"CFBundleShortVersionString 1.0"* ]]
+check "Tauri updater .app.tar.gz: the app inside is checked"
+ditto "$APP" "$D/tgz-tampered/$(basename "$APP")"
+echo tampered >> "$D/tgz-tampered/$(basename "$APP")/Contents/Resources/data.txt"
+( cd "$D/tgz-tampered" && tar -czf "$D/Tampered.app.tar.gz" "$(basename "$APP")" )
+run "$SH" "$SCRIPTS/doctor.sh" verify "$D/Tampered.app.tar.gz" "${ALLOW[@]}" --no-smoke
+[[ $RC == 1 && "$ERR" == *"sealed resource"* ]]
+check "a tampered app inside an .app.tar.gz fails on the seal"
 if [[ -n "${DMG_FIXTURE:-}" && -f "${DMG_FIXTURE:-}" ]]; then
   run "$SH" "$SCRIPTS/doctor.sh" verify "$DMG_FIXTURE" "${ALLOW[@]}" --no-smoke
   [[ $RC == 0 ]]

@@ -8,8 +8,11 @@
 - `prepare-ios.sh` for Capacitor, Expo, React Native and plain Xcode projects.
 - `upload-app-store.sh`: validate and upload an .ipa/.pkg with altool, waiting for processing.
 - `build-app.sh --source` to name the workspace or project explicitly.
+- `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- release.sh's verify-app step is `doctor.sh verify` (it kept a shorter copy of the same checks,
+  which rejected get-task-allow=false and skipped nested code, linkage and entitlements).
 - One implementation each, in `lib/common.sh`, for identity lookup, reading a code signature,
   the staple check, choosing the Xcode, and the App Store Connect API key. Visible effects:
   sign.sh and make-dmg.sh sign with the resolved SHA-1, so an identity present in two keychains is

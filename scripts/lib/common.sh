@@ -198,10 +198,11 @@ team_api_key() {
   return 0
 }
 
-# artifact_kind PATH — app | dmg | pkg | zip | macho | unknown
+# artifact_kind PATH — app | dmg | pkg | zip | tarball | macho | unknown
 artifact_kind() {
   case "$1" in
     *.app|*.app/) echo app ;; *.dmg) echo dmg ;; *.pkg) echo pkg ;; *.zip) echo zip ;;
+    *.app.tar.gz|*.app.tgz) echo tarball ;;   # Tauri's updater archive
     *) if [[ -f "$1" ]] && contains "$(file -b "$1")" "Mach-O"; then echo macho; else echo unknown; fi ;;
   esac
 }
