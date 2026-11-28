@@ -199,6 +199,8 @@ Notes:
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `xcodebuild -exportArchive` fails in `IDEDistributionCreateIPAStep` with `rsync: --extended-attributes: unknown option` | Homebrew GNU `rsync` comes before macOS `/usr/bin/rsync` (openrsync) on PATH; the export step passes openrsync options | Put `/usr/bin` first on PATH for the export. `build-app.sh` does this for every export |
+| iOS automatic-signing archive: "Your team has no devices from which to generate a provisioning profile" | Automatic signing signs the archive with a development profile, which Apple only issues to a team with a registered device | Register one device, or sign Release manually with an App Store profile and set `EXPORT_PROVISIONING_PROFILES`. Do not archive unsigned: the export then signs without the target's entitlements |
 | `xcrun: error: unable to find utility "notarytool"` / `tool 'xcodebuild' requires Xcode` | Command Line Tools selected | `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` |
 | `xctest` not found; tests only build | CLT toolchain | Set `DEVELOPER_DIR` to a full Xcode; never ship on build-only tests |
 | Identity missing from `find-identity -p codesigning` | Installer identities are hidden by `-p codesigning` | `security find-identity -v` |
