@@ -1,0 +1,3 @@
+#!/bin/bash
+# Test stub for Bundler: appends "<cwd>|bundle <args>" to $STUB_STATE/pod.calls (only "exec pod ..." is used).
+echo "$PWD|bundle $*" >> "${STUB_STATE:?STUB_STATE is not set}/pod.calls"

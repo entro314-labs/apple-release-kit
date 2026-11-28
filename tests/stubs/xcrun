@@ -1,7 +1,8 @@
 #!/bin/bash
 # Test stub: fakes notarytool and stapler so nothing reaches Apple. Other xcrun calls pass through.
 # STUB_STATUS sets the notarization verdict (default Accepted). Stapled paths are recorded in
-# $STUB_STATE/stapled, and "stapler validate" accepts exactly those paths.
+# $STUB_STATE/stapled, and "stapler validate" accepts exactly those paths. altool calls are appended,
+# one per line, to $STUB_STATE/altool.calls; STUB_ALTOOL_FAIL=validate|upload fails that command.
 log="${STUB_STATE:?STUB_STATE is not set}/calls.log"
 case "${1:-}" in
   --find)
@@ -19,6 +20,15 @@ case "${1:-}" in
       *)       echo "stub notarytool: unsupported subcommand: $sub" >&2; exit 2 ;;
     esac
     exit 0 ;;
+  altool)
+    shift
+    echo "$*" >> "$STUB_STATE/altool.calls"
+    case " $* " in
+      *" --validate-app "*) [[ "${STUB_ALTOOL_FAIL:-}" != validate ]] || { echo '{"product-errors":[{"message":"stub validation error"}]}'; exit 1; } ;;
+      *" --upload-package "*) [[ "${STUB_ALTOOL_FAIL:-}" != upload ]] || { echo '{"product-errors":[{"message":"stub upload error"}]}'; exit 1; } ;;
+      *) echo "stub altool: unsupported: $*" >&2; exit 2 ;;
+    esac
+    echo '{"success-message":"No errors"}'; exit 0 ;;
   stapler)
     echo "stapler ${2:-} ${3:-}" >> "$log"
     case "${2:-}" in

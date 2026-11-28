@@ -1,0 +1,14 @@
+#!/bin/bash
+# Test stub for npx: appends "<cwd>|<args>" to $STUB_STATE/npx.calls. "expo prebuild" generates
+# ios/$STUB_EXPO_NAME.xcworkspace and ios/$STUB_EXPO_NAME/Info.plist (literal versions 1.0.0 / 1),
+# as Expo's prebuild does. STUB_NPX_FAIL=1 makes every call fail.
+echo "$PWD|$*" >> "${STUB_STATE:?STUB_STATE is not set}/npx.calls"
+[[ "${STUB_NPX_FAIL:-0}" != 1 ]] || { echo "stub npx: could not determine executable to run" >&2; exit 1; }
+if [[ " $* " == *" expo prebuild "* ]]; then
+  n="${STUB_EXPO_NAME:-Mobile}"
+  mkdir -p "ios/$n.xcworkspace" "ios/$n"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+    '<key>CFBundleShortVersionString</key><string>1.0.0</string><key>CFBundleVersion</key><string>1</string>' \
+    '</dict></plist>' > "ios/$n/Info.plist"
+fi
+exit 0
