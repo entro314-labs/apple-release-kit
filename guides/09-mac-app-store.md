@@ -455,6 +455,35 @@ Common rejection causes:
 
 Screenshots: use real content and one appearance throughout (all light or all dark), show one feature per screenshot, and add captions if you want.
 
+### Metadata as files (optional, with asc)
+
+The text fields above (name, subtitle, description, keywords, What's New, URLs, and with
+`--include` categories, age rating and review information) can live in the repository as
+canonical JSON and be pushed with the [asc](https://github.com/rorkai/App-Store-Connect-CLI) CLI.
+`scripts/app-store-connect.sh metadata` validates them offline, plans the change read-only and
+stops at a gate with the plan; the same command with `--apply` approves exactly that plan and
+applies it:
+
+```bash
+asc metadata init --dir metadata --version 1.4.0 --locale en-US     # once; or: asc metadata pull
+scripts/app-store-connect.sh metadata --dir metadata --version 1.4.0 --platform IOS \
+  --include localizations,categories,age-rating                       # exit 3: review the plan
+scripts/app-store-connect.sh metadata --dir metadata --version 1.4.0 --platform IOS \
+  --include localizations,categories,age-rating --apply
+```
+
+`ASC_APP_ID` in release.env names the app. A demo-account password is never stored in the files:
+`review-information.json` refers to it as `@env:ASC_DEMO_ACCOUNT_PASSWORD`.
+
+### Capabilities
+
+Every capability the entitlements request (push, associated domains, app groups, iCloud, …) must
+be enabled for the App ID in the developer portal, and the provisioning profiles regenerated after
+a change. Otherwise the export fails ("profile doesn't include the … entitlement") or, with a
+stale profile, the app is killed at launch. `scripts/app-store-connect.sh capabilities
+--entitlements App.entitlements` compares the two read-only with asc and lists what is missing
+(without asc it only warns).
+
 ## 15. Maintaining Developer ID and App Store variants side by side
 
 Keep one codebase and one branch of truth. The variants differ only in build settings, never in a code fork:
