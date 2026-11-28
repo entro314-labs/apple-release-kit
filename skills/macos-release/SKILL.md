@@ -29,11 +29,12 @@ package        scripts/make-dmg.sh --app App.app --out App.dmg --sign "$APPLE_SI
                ditto -c -k --sequesterRsrc --keepParent App.app App.zip   (Sparkle zip, after stapling)
 notarize dmg   scripts/notarize.sh App.dmg                            (its own submission; staple the DMG)
 sparkle sign   sign_update on the exact bytes you publish; nothing touches them afterwards
-publish        draft release pinned with --target <sha>, upload, verify digests, publish
+publish        draft release on the pushed tag (--verify-tag), upload, verify digests, publish
 appcast        scripts/appcast.py insert …; push the feed only after the enclosure URL serves 200
 verify         scripts/doctor.sh verify <downloaded zip/dmg>            (what users get, not the export dir)
 ```
-`scripts/release.sh run V` runs all of it, resumable (`--from`, `--only`, `--dry-run`, `status`).
+`scripts/release.sh run` runs all of it for the commit release-kit tagged (version and notes from the
+tag), resumable (`--from`, `--only`, `--dry-run`, `status`).
 CI: `ci/release.yml` + `scripts/ci-keychain.sh`; validate secrets first with `ci/preflight.yml`.
 
 ## 3. Rules that break releases when ignored

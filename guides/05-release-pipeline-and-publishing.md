@@ -6,34 +6,37 @@ archiving. Sparkle specifics are in guide 04.
 
 ## 1. The pipeline
 
-`scripts/release.sh run VERSION` runs these steps in order. Each step records a marker when it
-succeeds, so re-running the same command resumes at the first unfinished step.
+`scripts/release.sh run` builds the commit [release-kit](https://github.com/entro314-labs/release-kit)
+tagged: the version is the tag at HEAD (`v1.4.0`), and the notes are seeded from the tag's
+annotation. It runs these steps in order. Each step records a marker when it succeeds, so
+re-running the same command resumes at the first unfinished step.
 
 | # | Step | What it does | Why here |
 |---|---|---|---|
-| 1 | `preflight` | `doctor.sh preflight`, plus: clean tree, HEAD pushed, tag not taken by another commit, `gh auth status`, feed validates, Sparkle key matches `SPARKLE_PUBLIC_KEY` | Catch everything before a 10–20 minute build/notarize cycle. Collect **all** failures, then exit |
+| 1 | `preflight` | `doctor.sh preflight`: toolchain, identity, notary, release branch, clean pushed tree, tag at HEAD (pushed, for a real run), no published release, feed validates, Sparkle key matches `SPARKLE_PUBLIC_KEY` | Catch everything before a 10–20 minute build/notarize cycle. Collect **all** failures, then exit |
 | 2 | `bump` | build = newest published `sparkle:version` + 1 (or `--build N`); records the commit and previous tag | Sparkle compares builds, so the build must exceed everything published |
-| 3 | `notes` | Seeds `release-notes.md` and `update-notes.md`; **gate**: exits 3 until the draft sentinel is removed | Human-written notes, enforced as a condition, not a prompt |
+| 3 | `notes` | Seeds `release-notes.md` and `update-notes.md` from the tag annotation (commits if the tag is lightweight); **gate**: exits 3 until the draft sentinel is removed | Human-written notes, enforced as a condition, not a prompt |
 | 4 | `build` | `build-app.sh --version V --build N [--universal]` | Version injected at build time from the recorded commit |
-| 5 | `verify-app` | Developer ID authority + team, hardened runtime, secure timestamp, no `get-task-allow`, Sparkle.framework seal, Info.plist read-back, universal | Cheap checks before Apple's queue |
+| 5 | `verify-app` | `doctor.sh verify` on the unnotarized app (authority + team, runtime, timestamp on all code, entitlements, archs, linkage, Info.plist), Sparkle.framework embedded, minimum macOS | Cheap checks before Apple's queue |
 | 6 | `notarize-app` | `notarize.sh APP`: ditto zip → submit → wait → `info` → staple the .app | Sparkle and Homebrew copy the app out of the DMG |
 | 7 | `dmg` | `make-dmg.sh` from the stapled app, signed | Package only stapled code |
 | 8 | `notarize-dmg` | `notarize.sh DMG`: its own submission, staple | Tickets are per code-directory hash |
 | 9 | `sparkle-sign` | `sign_update` on the final bytes; length == `stat`; `--verify`; sha256 file | Nothing touches the DMG after this |
-| 10 | `github-release` | Draft pinned with `--target SHA` → upload → verify asset names → publish; idempotent | Users never see a half-uploaded release |
+| 10 | `github-release` | Draft on the pushed tag (`--verify-tag`) → upload → verify asset names → publish; idempotent | Users never see a half-uploaded release |
 | 11 | `appcast` | `appcast.py insert` + `check`, then commit+push the feed (or `APPCAST_PUBLISH_CMD`) | The feed goes out only after the asset is public |
 | 12 | `verify-published` | Download the public asset; sha256, length, `sign_update --verify`, `doctor.sh verify`; poll the live feed | Prove what users actually receive |
 | 13 | `archive` | App, DMG, checksum, dSYMs, notes, signature info to `ARCHIVE_DIR/vX` | Reference copies for key checks and symbolication |
 
 ```bash
 cp release.env.example release.env        # edit; keep it out of git
-scripts/release.sh run 1.4.0 --skip-notarize      # fast rehearsal, implies --dry-run
-scripts/release.sh run 1.4.0 --dry-run            # full rehearsal: builds and notarizes, publishes nothing
-scripts/release.sh run 1.4.0                      # the release; re-run the same command to resume
-scripts/release.sh status 1.4.0
-scripts/release.sh run 1.4.0 --from dmg           # redo dmg and everything after it
-scripts/release.sh run 1.4.0 --only dmg           # one step; later artifact markers are cleared
-scripts/release.sh run 1.5.0 --channel beta       # prerelease: sparkle:channel + GitHub prerelease
+release-kit minor                                 # version, changelog, annotated tag, push
+scripts/release.sh run --skip-notarize            # fast rehearsal, implies --dry-run
+scripts/release.sh run --dry-run                  # full rehearsal: builds and notarizes, publishes nothing
+scripts/release.sh run                            # the release; re-run the same command to resume
+scripts/release.sh status
+scripts/release.sh run --from dmg                 # redo dmg and everything after it
+scripts/release.sh run --only dmg                 # one step; later artifact markers are cleared
+release-kit prerelease --preid beta && scripts/release.sh run   # v1.5.0-beta.0: channel "beta", GitHub prerelease
 ```
 
 ### Runner design rules (apply them to any release script)
@@ -43,7 +46,7 @@ scripts/release.sh run 1.5.0 --channel beta       # prerelease: sparkle:channel 
   A missing value names the step to re-run (`--from STEP`).
 - **Gates are conditions, not prompts.** Print what to do and exit with a distinct code (3); the same
   command continues. No `read -p` anywhere: prompts break CI and unattended runs. Unattended runs need
-  explicit opt-ins (`RELEASE_NOTES_REVIEWED=1`, accepted only for notes taken from the CHANGELOG).
+  explicit opt-ins (`RELEASE_NOTES_REVIEWED=1`, accepted only for notes taken from the tag annotation).
 - **Rehearsals keep separate markers** (`state-dryrun/`). With shared markers a dry run marks every
   step done, including the stubbed publish steps, and the real run then skips everything, exits 0 and
   publishes nothing.
@@ -97,7 +100,8 @@ scripts/release.sh run 1.5.0 --channel beta       # prerelease: sparkle:channel 
   period-separated integers (App Store Connect rejects more: ITMS-90060). Prerelease labels go into the
   Sparkle channel and GitHub's prerelease flag, not into the version string.
 - Build (`CFBundleVersion`): integer, strictly increasing across all releases and channels (guide 04 §3).
-- Tag: `v` + marketing version, created by the release on the exact commit that was built.
+- Tag: `v` + version, created and pushed by release-kit on the commit that is then built. A
+  prerelease tag (`v1.5.0-beta.1`) builds marketing version 1.5.0 on the Sparkle channel `beta`.
 - **Preferred: inject at build time** and leave project files alone:
   `xcodebuild archive ... MARKETING_VERSION=1.4.0 CURRENT_PROJECT_VERSION=43` (`build-app.sh --version
   --build`). Verify the built app's Info.plist, which is what ships.
@@ -176,13 +180,14 @@ gh release view v1.4.0 --repo OWNER/REPO --json isDraft,assets,targetCommitish  
 git ls-remote --tags origin refs/tags/v1.4.0 'refs/tags/v1.4.0^{}'              # tag on the right commit?
 git branch -r --contains "$SHA"                                                  # commit pushed?
 gh release create v1.4.0 Example-App-1.4.0.dmg Example-App-1.4.0.dmg.sha256 \
-    --repo OWNER/REPO --draft --target "$SHA" --title "Example App 1.4.0" --notes-file body.md
+    --repo OWNER/REPO --draft --verify-tag --title "Example App 1.4.0" --notes-file body.md
 gh release view v1.4.0 --repo OWNER/REPO --json assets --jq '.assets[] | [.name, .digest] | @tsv'
-gh release edit v1.4.0 --repo OWNER/REPO --draft=false --target "$SHA"           # publish
+gh release edit v1.4.0 --repo OWNER/REPO --draft=false                          # publish
 ```
 
-- **Always pass `--target <full SHA>`.** Without it, a missing tag is created on the remote default
-  branch's HEAD, which may not be what you built. The commit must already be on the remote.
+- **Push the tag first and pass `--verify-tag`.** Without it, a missing tag is created on the remote
+  default branch's HEAD, which may not be what you built (`--target <full SHA>` pins it instead, but
+  then GitHub makes a lightweight tag that carries no notes).
 - **Draft, then publish.** Without `--draft`, `create` with assets still creates a draft internally,
   uploads and publishes in separate API calls, which is not atomic. With release immutability enabled,
   tags and assets of a published release can no longer be changed. A draft's download URLs return 404,
@@ -329,7 +334,7 @@ published signature exactly (guide 04 §1). Refuse to overwrite an archived DMG 
 | Release run exits 0 but nothing was published | A dry run shared markers with the real run | Separate state directories for rehearsals (`release.sh` does this) |
 | Run exits 1 with no message right after loading config | `set -e` + a helper whose last command returned non-zero (e.g. an env loader whose final line was a no-op test) | End env files with a comment line; guard the call (`load_env FILE \|\| true`, so explicit `die` still exits) |
 | `git commit` aborts a re-run | "nothing to commit" exits 1 | `git diff --cached --quiet \|\| git commit ...` |
-| Release created on the wrong commit | `gh release create` without `--target` | Always `--target <SHA>` of the built commit; check `git ls-remote --tags` |
+| Release created on the wrong commit | `gh release create` on a tag that was not pushed, without `--verify-tag` | Push the tag first, pass `--verify-tag`; check `git ls-remote --tags` |
 | Asset 404 / enclosure URL wrong | Spaces or `#label` assumed to rename; release still a draft | Name files exactly; publish; compare `gh release view --json assets` names |
 | `gh release upload --clobber` failed and the asset is gone | `--clobber` deletes first | Only on drafts; re-upload; never on published releases |
 | `hdiutil verify: Resource temporarily unavailable` right after `hdiutil create` | The new image is still attached; verify needs an exclusive handle | `hdiutil info`, `hdiutil detach /dev/diskN -force`, verify again. It is not corruption |

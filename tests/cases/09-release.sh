@@ -13,14 +13,11 @@ printf '#!/bin/bash\necho "doctor.sh $* env=$RELEASE_ENV" >> "$STUB_STATE/calls.
 REL="$KIT/scripts/release.sh"
 
 run "$SH" "$REL" --help
-[[ $RC == 0 && "$ERR" == *"release.sh run VERSION"* ]]
+[[ $RC == 0 && "$ERR" == *"release.sh run [VERSION]"* ]]
 check "--help exits 0, usage on stderr"
 run "$SH" "$REL" run
-[[ $RC == 1 && "$ERR" == *"a version is required"* ]]
-check "run without a version: exit 1"
-run "$SH" "$REL" run 1.2.3.4
-[[ $RC == 1 && "$ERR" == *"version must look like"* ]]
-check "four-part version: exit 1"
+[[ $RC == 1 && "$ERR" == *"inside the app"*"git repository"* ]]
+check "run outside a git repository: exit 1"
 run "$SH" "$REL" status 1.0.0
 [[ $RC == 1 && "$ERR" == *"inside the app"*"git repository"* ]]
 check "status outside a git repository: exit 1"
@@ -63,8 +60,31 @@ SCHEME=TestApp
 DMG_LAYOUT=plain
 EOF
 
-: > "$STUB_STATE/calls.log"; rm -f "$STUB_STATE/xcodebuild.archive.args"
 cd "$REPO" || exit 2
+# The version comes from release-kit's tag at HEAD.
+run "$SH" "$REL" run --dry-run
+[[ $RC == 1 && "$ERR" == *"no release tag at HEAD"* ]]
+check "run with no tag at HEAD: refused, pointing at release-kit"
+run "$SH" "$REL" run 1.1.0 --dry-run
+[[ $RC == 1 && "$ERR" == *"HEAD is not tagged v1.1.0"* ]]
+check "run VERSION without that tag at HEAD: refused"
+git -C "$REPO" tag v1.2.3.4
+run "$SH" "$REL" run --dry-run
+[[ $RC == 1 && "$ERR" == *"at most three period-separated integers"* ]]
+check "four-part version tag: refused"
+git -C "$REPO" tag -d v1.2.3.4 >/dev/null
+git -C "$REPO" tag v1.1.0-beta.2
+run "$SH" "$REL" status
+[[ $RC == 0 && "$(last_line "$OUT")" == "$REPO/build/release/v1.1.0-beta.2/state" ]]
+check "a prerelease tag at HEAD names the release (status works without a version)"
+: > "$STUB_STATE/calls.log"
+run env RELEASE_NOTES_REVIEWED=1 "$SH" "$REL" run --dry-run --only preflight
+grep -q "doctor.sh preflight --version 1.1.0-beta.2 " "$STUB_STATE/calls.log"
+check "a prerelease tag: doctor checks the full tag version"
+git -C "$REPO" tag -d v1.1.0-beta.2 >/dev/null; rm -rf "$REPO/build"
+# release-kit's annotated tag carries the notes (--cleanup=verbatim keeps the markdown headings).
+git -C "$REPO" tag -a v1.1.0 --cleanup=verbatim -m "$(printf '### Added\n\n- Added sync from the tag\n')"
+: > "$STUB_STATE/calls.log"; rm -f "$STUB_STATE/xcodebuild.archive.args"
 run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize
 W="$REPO/build/release/v1.1.0"
 [[ $RC == 0 && "$(last_line "$OUT")" == "$W/dryrun/Test-App-1.1.0.dmg" && -f "$W/dryrun/Test-App-1.1.0.dmg" ]]
@@ -75,6 +95,8 @@ for s in preflight bump notes build verify-app notarize-app dmg notarize-dmg spa
 done
 [[ -z "$missing" && ! -e "$W/state" ]]
 check "rehearsal: every step marked in the dry-run state only"
+grep -q "Added sync from the tag" "$W/notes/update-notes.md" && grep -q "### Added" "$W/notes/release-notes.md"
+check "rehearsal: notes seeded from the annotated tag"
 [[ "$(cat "$W/state-dryrun/vars/build")" == 11 ]] && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" CURRENT_PROJECT_VERSION=11 && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" MARKETING_VERSION=1.1.0 && \
@@ -114,7 +136,7 @@ cd "$ROOT" || exit 2
 # certificates and are covered in 06-doctor.
 REAL="$D/realkit"; ditto "$SCRIPTS" "$REAL/scripts"; rm -rf "$REAL/scripts/__pycache__"
 cd "$REPO" || exit 2
-git -C "$REPO" tag v1.1.0 && git -C "$REPO" push -q origin v1.1.0
+git -C "$REPO" push -q origin v1.1.0
 PF_ENV=(RELEASE_BRANCH=main GH_REPO=acme/test-app APPCAST_URL=https://updates.test-app.dev/appcast.xml
   APPCAST_FILE=first-release-appcast.xml STUB_GH_RELEASE=draft)
 PF_SKIP=toolchain,identity,notary,entitlements,config

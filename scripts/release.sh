@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 # release.sh — resumable release runner for a Developer ID + Sparkle macOS app.
 #
-#   release.sh run VERSION [--from STEP | --only STEP] [--dry-run] [--skip-notarize]
+#   release.sh run [VERSION] [--from STEP | --only STEP] [--dry-run] [--skip-notarize]
 #                          [--build N] [--channel NAME] [--skip-checks LIST] [--env FILE]
-#   release.sh status VERSION [--dry-run] [--env FILE]
+#   release.sh status [VERSION] [--dry-run] [--env FILE]
+#
+# release-kit owns the version, the tag and the notes: release.sh builds the commit release-kit
+# tagged. The version is the tag at HEAD (TAG_PREFIX + version, e.g. v1.4.0); VERSION, when given,
+# must name that tag. A prerelease tag (v1.5.0-beta.1) ships as CFBundleShortVersionString 1.5.0
+# on the Sparkle channel "beta" (--channel overrides). The notes are seeded from the annotated tag.
 #
 # Steps, in order (each one writes a marker when it succeeds; a re-run skips finished steps):
 #   preflight        doctor.sh preflight (toolchain, identity, notary, clean pushed tree, tag, gh,
 #                    feed, Sparkle key)
 #   bump             choose the build number: newest published sparkle:version + 1 (or --build N)
-#   notes            seed release notes; GATE: stops (exit 3) until the draft sentinel is removed
+#   notes            seed release notes from the tag annotation; GATE: stops (exit 3) until the
+#                    draft sentinel is removed
 #   build            build-app.sh --version VERSION --build N (version injected at build time)
 #   verify-app       doctor.sh verify on the built app (not yet notarized), Sparkle embedded, min macOS
 #   notarize-app     notarize.sh APP (zip, submit, staple the .app)
 #   dmg              make-dmg.sh from the stapled app, signed with APPLE_SIGNING_IDENTITY
 #   notarize-dmg     notarize.sh DMG (its own submission; staple the DMG)
 #   sparkle-sign     sign_update the exact bytes to publish; length + sha256 cross-checks
-#   github-release   draft release pinned with --target, upload, verify, publish (idempotent)
+#   github-release   draft release on the pushed tag (--verify-tag), upload, verify, publish (idempotent)
 #   appcast          appcast.py insert + check, then publish the feed
 #   verify-published download the public assets, compare sha256, sign_update --verify,
 #                    doctor.sh verify, poll the live feed for the new item
@@ -49,8 +55,11 @@ SENTINEL="RELEASE-NOTES-DRAFT"
 usage() {
     cat >&2 <<'EOF'
 usage:
-  release.sh run VERSION [flags]     run, or resume, the release pipeline
-  release.sh status VERSION [--dry-run] [--env FILE]
+  release.sh run [VERSION] [flags]   run, or resume, the release pipeline for the tag at HEAD
+  release.sh status [VERSION] [--dry-run] [--env FILE]
+
+VERSION defaults to the release tag at HEAD (TAG_PREFIX + version, made by release-kit); when
+given it must name that tag, prerelease included (1.5.0-beta.1).
 
 flags for run:
   --from STEP       redo STEP and everything after it
@@ -58,7 +67,8 @@ flags for run:
   --dry-run         build/sign/notarize for real, publish nothing; separate state directory
   --skip-notarize   skip Apple's notary service (implies --dry-run; output is not distributable)
   --build N         override the computed build number (must exceed every published build)
-  --channel NAME    prerelease channel (sparkle:channel + GitHub prerelease); never "stable"
+  --channel NAME    prerelease channel (sparkle:channel + GitHub prerelease); never "stable";
+                    default: the prerelease tag's first identifier (v1.5.0-beta.1 -> beta)
   --skip-checks L   doctor.sh preflight checks to skip, comma-separated (e.g. git in CI on a tag)
   --env FILE        configuration file (default: <repo root>/release.env)
 
@@ -70,7 +80,7 @@ EOF
 }
 
 # ------------------------------------------------------------------ state helpers --
-VERSION=""; TAG=""; WORK=""; ART=""; STATE=""; LOGS=""; NOTES=""
+VERSION=""; FULL_VERSION=""; TAG=""; WORK=""; ART=""; STATE=""; LOGS=""; NOTES=""
 DRY_RUN=0; SKIP_NOTARIZE=0; FROM_STEP=""; ONLY_STEP=""; BUILD_OVERRIDE=""; ENV_FILE=""; SKIP_CHECKS=""
 
 marker()    { printf '%s/%s.done' "$STATE" "$1"; }
@@ -116,7 +126,7 @@ asset_base() {
     # GitHub rewrites spaces and other characters in asset names; the enclosure URL must
     # match the stored name exactly, so build a name that needs no rewriting.
     local name; name="$(printf '%s' "$APP_NAME" | tr -c 'A-Za-z0-9._-' '-')"
-    printf '%s-%s' "$name" "$VERSION"
+    printf '%s-%s' "$name" "$FULL_VERSION"
 }
 
 git_clean_or_die() {
@@ -144,7 +154,7 @@ commit_on_remote_or_die() {
     local c="$1" branches
     git fetch --quiet "$GIT_REMOTE" || die "git fetch $GIT_REMOTE failed"
     branches="$(git branch -r --contains "$c" 2>/dev/null || true)"
-    [[ -n "$branches" ]] || die "commit $c is not on $GIT_REMOTE; push it first (gh release --target needs a commit the remote has)"
+    [[ -n "$branches" ]] || die "commit $c is not on $GIT_REMOTE; push it first"
 }
 
 # gh_release_json — JSON of the release for TAG (drafts included), nothing if it does not exist.
@@ -174,9 +184,15 @@ step_preflight() {
     local skip=scripts
     [[ -z "$SKIP_CHECKS" ]] || skip="$skip,$SKIP_CHECKS"
     log "doctor.sh preflight"
-    "$HERE/doctor.sh" preflight --version "$VERSION" --public --appcast "$APPCAST_FILE" \
+    "$HERE/doctor.sh" preflight --version "$FULL_VERSION" --public --appcast "$APPCAST_FILE" \
         --remote "$GIT_REMOTE" --tag-prefix "$TAG_PREFIX" --skip "$skip" >&2 \
         || die "doctor.sh preflight reported failures (fix them, then re-run)"
+    # The GitHub release is created on the pushed tag (--verify-tag): find out now, not after
+    # notarization. A rehearsal only needs the local tag.
+    if (( ! DRY_RUN )); then
+        [[ "$(remote_tag_commit "$TAG")" == "$(git rev-parse HEAD)" ]] \
+            || die "tag $TAG is not on $GIT_REMOTE at HEAD: push it (release-kit's push step does)"
+    fi
     ok "preflight passed"
 }
 
@@ -205,22 +221,19 @@ step_bump() {
 
 # notes_seed FILE HINT — write a draft: the CHANGELOG section for VERSION, else git log.
 notes_seed() {
-    local file="$1" hint="$2" section="" prev
-    if [[ -f "$CHANGELOG_FILE" ]]; then
-        section="$(awk -v v="$VERSION" '
-            /^## / { if (found) exit
-                     h = $0; sub(/^## +\[?/, "", h)
-                     if (index(h, v) == 1) { rest = substr(h, length(v) + 1)
-                         if (rest == "" || rest ~ /^[] ]/) { found = 1; next } } }
-            found { print }' "$CHANGELOG_FILE")"
+    local file="$1" hint="$2" notes="" prev
+    # release-kit writes the notes into the annotated tag; a signed tag appends its signature.
+    if [[ "$(git cat-file -t "$TAG" 2>/dev/null)" == tag ]]; then
+        notes="$(git tag -l --format='%(contents)' "$TAG" | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d')"
     fi
     {
         printf '<!-- %s: delete THIS LINE when the notes are final -->\n' "$SENTINEL"
         printf '<!-- %s -->\n\n' "$hint"
-        if [[ -n "${section//[[:space:]]/}" ]]; then
-            var_set notes_source changelog
-            printf '%s\n' "$section"
+        if [[ -n "${notes//[[:space:]]/}" ]]; then
+            var_set notes_source tag
+            printf '%s\n' "$notes"
         else
+            # A lightweight tag carries no notes: start from the commits instead.
             var_set notes_source git
             prev="$(var_get prev_tag)"
             printf '### Changes\n\n'
@@ -241,12 +254,12 @@ step_notes() {
         if contains "$(cat "$f")" "$SENTINEL"; then pending+=("$f"); fi
     done
     if (( ${#pending[@]} )); then
-        if [[ "${RELEASE_NOTES_REVIEWED:-0}" == 1 && "$(var_get notes_source)" == changelog ]]; then
+        if [[ "${RELEASE_NOTES_REVIEWED:-0}" == 1 && "$(var_get notes_source)" == tag ]]; then
             for f in "${pending[@]}"; do
                 grep -v "$SENTINEL" "$f" > "$f.tmp" || true
                 mv "$f.tmp" "$f"
             done
-            warn "RELEASE_NOTES_REVIEWED=1: accepting the CHANGELOG section as the release notes"
+            warn "RELEASE_NOTES_REVIEWED=1: accepting the tag's notes as the release notes"
         else
             cat >&2 <<EOF
 
@@ -383,7 +396,7 @@ step_github_release() {
     release_body; body="$REPLY"
 
     if (( DRY_RUN )); then
-        log "dry run: would create draft $TAG --target $commit, upload $name and $name.sha256, verify, publish"
+        log "dry run: would create draft $TAG (tag at $commit), upload $name and $name.sha256, verify, publish"
         var_set enclosure "$url"
         return 0
     fi
@@ -391,17 +404,17 @@ step_github_release() {
     xcrun stapler validate "$dmg" >/dev/null 2>&1 || die "$name is not notarized/stapled; rebuild with --from build"
     commit_on_remote_or_die "$commit"
     tagc="$(remote_tag_commit "$TAG")"
-    [[ -z "$tagc" || "$tagc" == "$commit" ]] || die "tag $TAG exists at $tagc, not at the built commit $commit"
+    [[ -n "$tagc" ]] || die "tag $TAG is not on $GIT_REMOTE: push it (release-kit's push step does)"
+    [[ "$tagc" == "$commit" ]] || die "tag $TAG is at $tagc on $GIT_REMOTE, not at the built commit $commit"
 
     local pre=(); [[ -n "${CHANNEL:-}" ]] && pre=(--prerelease)
     json="$(gh_release_json)"
     if [[ -z "$json" ]]; then
         # Draft first: users never see a half-uploaded release, and an immutable release
-        # cannot be fixed once published. --target pins the tag to the built commit
-        # (without it a missing tag is created on the default branch's HEAD).
+        # cannot be fixed once published. --verify-tag: never let GitHub create a tag.
         log "creating draft release $TAG at $commit"
-        gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --draft --target "$commit" \
-            --title "$APP_NAME $VERSION" --notes-file "$body" ${pre[@]+"${pre[@]}"} >&2 \
+        gh release create "$TAG" "${assets[@]}" --repo "$GH_REPO" --draft --verify-tag \
+            --title "$APP_NAME $FULL_VERSION" --notes-file "$body" ${pre[@]+"${pre[@]}"} >&2 \
             || die "gh release create failed (re-run this step: it resumes an existing draft)"
         json="$(gh_release_json)"
         [[ -n "$json" ]] || die "release $TAG not found right after creating it"
@@ -442,7 +455,7 @@ step_github_release() {
     done
 
     if [[ "$(json_field "$json" 'd["isDraft"]')" == True ]]; then
-        gh release edit "$TAG" --repo "$GH_REPO" --draft=false --target "$commit" ${pre[@]+"${pre[@]}"} >&2 \
+        gh release edit "$TAG" --repo "$GH_REPO" --draft=false ${pre[@]+"${pre[@]}"} >&2 \
             || die "publishing the draft failed"
     fi
     tagc="$(remote_tag_commit "$TAG")"
@@ -612,6 +625,32 @@ cmd_status() {
     printf '%s\n' "$STATE"
 }
 
+# resolve_release_tag [VERSION] CMD — set TAG, FULL_VERSION (the tag without TAG_PREFIX), VERSION
+# (its core: CFBundleShortVersionString takes at most three integers) and TAG_CHANNEL (a prerelease's
+# first identifier). run needs the tag at HEAD; status of a named version does not.
+TAG_CHANNEL=""
+resolve_release_tag() {
+    local want="$1" cmd="$2" t tags=() prerel=""
+    while IFS= read -r t; do [[ -z "$t" ]] || tags+=("$t"); done \
+        <<< "$(git tag --points-at HEAD --list "${TAG_PREFIX}[0-9]*" 2>/dev/null || true)"
+    if [[ -n "$want" ]]; then
+        TAG="$TAG_PREFIX${want#"$TAG_PREFIX"}"
+        if [[ "$cmd" == run ]]; then
+            for t in ${tags[@]+"${tags[@]}"}; do [[ "$t" == "$TAG" ]] && break; t=""; done
+            [[ -n "${t:-}" ]] || die "HEAD is not tagged $TAG (tags at HEAD: ${tags[*]:-none}); release-kit tags the release commit, build that commit"
+        fi
+    else
+        (( ${#tags[@]} > 0 )) || die "no release tag at HEAD (${TAG_PREFIX}X.Y.Z): tag the release with release-kit first, or name the version"
+        (( ${#tags[@]} == 1 )) || die "several release tags at HEAD (${tags[*]}): name the version"
+        TAG="${tags[0]}"
+    fi
+    FULL_VERSION="${TAG#"$TAG_PREFIX"}"
+    VERSION="${FULL_VERSION%%-*}"
+    [[ "$FULL_VERSION" != *-* ]] || prerel="${FULL_VERSION#*-}"
+    [[ "$VERSION" =~ $VERSION_RE ]] || die "tag $TAG: the version must start with at most three period-separated integers (CFBundleShortVersionString), got '$VERSION'"
+    TAG_CHANNEL="${prerel%%.*}"
+}
+
 needs_value() { [[ -n "${2:-}" && "${2:-}" != --* ]] || die "$1 needs a value"; }
 
 main() {
@@ -622,11 +661,8 @@ main() {
         run|status) shift ;;
         *) usage; die "unknown command '$cmd'" ;;
     esac
-    VERSION="${1:-}"
-    [[ -n "$VERSION" && "$VERSION" != -* ]] || { usage; die "a version is required, e.g. 1.4.0"; }
-    shift
-    # CFBundleShortVersionString: at most three period-separated integers.
-    [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || die "version must look like 1.4 or 1.4.0, got '$VERSION'"
+    local want=""
+    if [[ -n "${1:-}" && "$1" != -* ]]; then want="$1"; shift; fi
 
     local channel_flag=""
     while (( $# )); do
@@ -657,6 +693,10 @@ main() {
     else
         warn "no $ENV_FILE; using the environment only"
     fi
+    GIT_REMOTE="${GIT_REMOTE:-origin}"
+    TAG_PREFIX="${TAG_PREFIX:-v}"
+    resolve_release_tag "$want" "$cmd"
+    [[ -z "$TAG_CHANNEL" ]] || CHANNEL="$TAG_CHANNEL"
     if [[ -n "$channel_flag" ]]; then CHANNEL="$channel_flag"; fi
     if [[ -n "${CHANNEL:-}" ]]; then
         [[ "$CHANNEL" != stable && "$CHANNEL" =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid channel '$CHANNEL' (prereleases only; never 'stable')"
@@ -669,12 +709,8 @@ main() {
         require_vars APP_NAME
     fi
 
-    GIT_REMOTE="${GIT_REMOTE:-origin}"
-    TAG_PREFIX="${TAG_PREFIX:-v}"
     UNIVERSAL="${UNIVERSAL:-1}"
-    CHANGELOG_FILE="${CHANGELOG_FILE:-CHANGELOG.md}"
     RELEASE_DIR="${RELEASE_DIR:-build/release}"
-    TAG="$TAG_PREFIX$VERSION"
     WORK="$RELEASE_DIR/$TAG"
     case "$WORK" in /*) ;; *) WORK="$root/$WORK" ;; esac
     # Rehearsals keep their markers AND artifacts apart, so a real run never reuses an

@@ -41,8 +41,9 @@ Script interfaces: `CONTRACT.md`.
 ```bash
 cp release.env.example release.env          # fill in APP_NAME, APPLE_TEAM_ID, APPLE_SIGNING_IDENTITY, NOTARY_PROFILE, …
 scripts/doctor.sh preflight --version 1.2.3 # fix everything it lists
-scripts/release.sh run 1.2.3 --dry-run      # builds, signs, notarizes for real; publishes nothing
-scripts/release.sh run 1.2.3                # the release; re-run the same command to resume
+release-kit minor                           # version, changelog, annotated tag, push (release-kit)
+scripts/release.sh run --dry-run            # builds the tagged commit, signs, notarizes for real; publishes nothing
+scripts/release.sh run                      # the release; re-run the same command to resume
 ```
 
 ## Quick start: iOS (App Store / TestFlight)

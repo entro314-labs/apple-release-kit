@@ -242,7 +242,8 @@ A feed that goes out before its payload makes every client hit a 404 mid-update.
 ## 8. Channels (prereleases)
 
 - Mark beta items with `<sparkle:channel>beta</sparkle:channel>` (`appcast.py insert --channel beta`,
-  `release.sh run X --channel beta`, which also marks the GitHub release as a prerelease).
+  `release.sh run` on a `v1.5.0-beta.1` tag, or `--channel beta`; either also marks the GitHub
+  release as a prerelease).
 - Default updaters skip **every** item that has a channel, including `stable`. Regular releases carry
   no channel element at all.
 - The app opts in with the `SPUUpdaterDelegate` method `allowedChannelsForUpdater:` (Swift

@@ -295,7 +295,7 @@ Notes:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Tag created on the wrong commit | `gh release create` without `--target` | Pass `--target SHA` or push the tag first |
+| Tag created on the wrong commit | `gh release create` without `--verify-tag` on a tag that was not pushed | Push the tag first and pass `--verify-tag` (or `--target SHA`) |
 | Asset name differs from what links expect | `file#label` only sets the display label | Name the file exactly as published |
 | Asset briefly missing during re-upload | `--clobber` is not atomic | Avoid replacing live assets; verify after |
 | `gh` fails in CI | Not authenticated | `GH_TOKEN` secret |
