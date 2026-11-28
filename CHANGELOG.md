@@ -8,6 +8,9 @@
 - `prepare-ios.sh` for Capacitor, Expo, React Native and plain Xcode projects.
 - `upload-app-store.sh`: validate and upload an .ipa/.pkg with altool, waiting for processing.
 - `build-app.sh --source` to name the workspace or project explicitly.
+- `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
+  the login keychain (the self-hosted convention), creating no keychain and leaving the search
+  list alone; first tests for ci-keychain.sh.
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
@@ -37,6 +40,8 @@
   (MACOS_PROVISIONING_PROFILES). NOTARY_PROFILE, NOTARY_KEYCHAIN and NOTARY_TIMEOUT are unchanged.
 
 ### Fixed
+- ci-keychain.sh no longer locks its keychain when the runner sleeps (`-l` dropped), and reads the
+  search list right before prepending to it, so a concurrent job's keychain is not dropped.
 - `skills/macos-release/references` is a symlink to `guides/`, as the README says; it held copies
   that would go stale.
 - release.sh passes its own preflight after release-kit has tagged, with a Sparkle key file, on a

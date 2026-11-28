@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # ci-keychain.sh — temporary signing keychain for CI runners (GitHub-hosted or self-hosted macOS).
 #
-# setup:   validates every credential group first (collect-all), then creates a throwaway keychain
-#          with a random password, imports the base64 .p12, grants codesign/productsign access
-#          without UI prompts (partition list), prepends the keychain to the user search list
-#          (the original list is saved to $STATE/original-search-list), selects and checks the
-#          signing identity, optionally installs provisioning profiles and writes the App Store
-#          Connect API key (.p8). Prints the keychain path as the last stdout line.
-# cleanup: removes ONLY this keychain from the current search list (concurrent jobs on a
+# setup:   validates every credential group first (collect-all), then, in p12 mode, creates a
+#          throwaway keychain with a random password, imports the base64 .p12, grants
+#          codesign/productsign access without UI prompts (partition list) and prepends the keychain
+#          to the user search list. In keychain mode (no APPLE_CERTIFICATE: the self-hosted
+#          convention, where the identity already sits in the login keychain) it only checks that
+#          APPLE_SIGNING_IDENTITY is there. Both modes then select and check the signing identity,
+#          optionally install provisioning profiles and write the App Store Connect API key (.p8).
+#          Prints the keychain path (p12 mode) or "keychain" as the last stdout line.
+# cleanup: removes ONLY this job's keychain from the current search list (concurrent jobs on a
 #          self-hosted runner keep theirs), deletes the keychain, the .p8 and the profiles this
-#          setup installed. Idempotent; safe in an always() step.
+#          setup installed. Keychain mode never touches the search list. Idempotent; safe in an
+#          always() step.
 #
 # The default keychain is never changed: if cleanup never runs on a self-hosted machine, the
 # user's default would otherwise point at a deleted file.
@@ -23,10 +26,12 @@ Usage: ci-keychain.sh setup [--no-notary]
        ci-keychain.sh cleanup
 
 setup inputs (environment):
-  APPLE_CERTIFICATE              required  base64 of the Developer ID .p12 (whitespace ignored)
-  APPLE_CERTIFICATE_PASSWORD         required  the .p12 export password
-  APPLE_SIGNING_IDENTITY               optional  name or SHA-1 to require; when unset, exactly one
-                                        "Developer ID Application" identity must be in the .p12
+  APPLE_CERTIFICATE              p12 mode  base64 of the Developer ID .p12 (whitespace ignored)
+  APPLE_CERTIFICATE_PASSWORD     p12 mode  the .p12 export password
+  APPLE_SIGNING_IDENTITY         name or SHA-1 to require. p12 mode: optional; when unset, exactly
+                                 one "Developer ID Application" identity must be in the .p12.
+                                 Keychain mode (APPLE_CERTIFICATE unset): required; it must be a
+                                 valid identity on the user's keychain search list
   APPLE_INSTALLER_SIGNING_IDENTITY          optional  "Developer ID Installer: ..." or SHA-1 to require
   APPLE_TEAM_ID                     optional  identity names must end in "(APPLE_TEAM_ID)"; profiles must match
   APPLE_PROVISIONING_PROFILES optional  one or more base64 .provisionprofile blobs, whitespace-separated
@@ -36,7 +41,8 @@ setup inputs (environment):
   CI_KEYCHAIN_DIR             optional  state dir (default: $RUNNER_TEMP/ci-keychain, else $TMPDIR/ci-keychain)
 
 setup outputs, appended to $GITHUB_ENV when set (otherwise printed as export lines on stderr):
-  CI_KEYCHAIN, APPLE_SIGNING_IDENTITY (SHA-1 of the selected identity), APPLE_API_KEY_PATH (when written)
+  CI_KEYCHAIN (p12 mode), APPLE_SIGNING_IDENTITY (SHA-1 of the selected identity),
+  APPLE_API_KEY_PATH (when written)
 
   --no-notary   do not require notarization credentials (signing-only jobs)
   -h, --help    show this help
@@ -75,8 +81,12 @@ emit_env() { # KEY VALUE
 # Collect-all validation of the configuration: one problem per line, empty when OK.
 config_problems() {
   local no_notary="$1" api_any=0 aid_any=0 v missing
-  [[ -n "${APPLE_CERTIFICATE:-}" ]] || echo "APPLE_CERTIFICATE is not set (base64 of the Developer ID .p12)"
-  [[ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]] || echo "APPLE_CERTIFICATE_PASSWORD is not set"
+  if [[ -n "${APPLE_CERTIFICATE:-}${APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+    [[ -n "${APPLE_CERTIFICATE:-}" ]] || echo "APPLE_CERTIFICATE_PASSWORD is set but APPLE_CERTIFICATE is not (base64 of the Developer ID .p12)"
+    [[ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]] || echo "APPLE_CERTIFICATE is set but APPLE_CERTIFICATE_PASSWORD is not"
+  elif [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    echo "no signing identity: set APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD (a .p12 for a temporary keychain), or APPLE_SIGNING_IDENTITY for an identity already in the login keychain"
+  fi
   if [[ -n "${APPLE_TEAM_ID:-}" && ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
     echo "APPLE_TEAM_ID '$APPLE_TEAM_ID' is not a 10-character team identifier"
   fi
@@ -121,32 +131,15 @@ import_hint() {
   esac
 }
 
-# "SHA1<TAB>name" per valid identity in the keychain. No '-p codesigning': that policy hides
-# Developer ID Installer identities.
-valid_identities() {
-  local out line
-  out="$(security find-identity -v "$KC")" || die "security find-identity failed"
-  while IFS= read -r line; do
-    [[ "$line" =~ ^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-Fa-f]{40})[[:space:]]+\"(.*)\"$ ]] || continue
-    printf '%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-  done <<<"$out"
-  return 0
-}
-
 upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 
-# match_identity WANTED LIST -> "SHA<TAB>name" of the single match; dies on none or several.
-match_identity() {
-  local want="$1" list="$2" sha name hits="" n=0
-  while IFS=$'\t' read -r sha name; do
-    [[ -n "$sha" ]] || continue
-    if [[ "$(upper "$sha")" == "$(upper "$want")" || "$name" == "$want" ]]; then
-      hits+="$sha"$'\t'"$name"$'\n'; n=$((n + 1))
-    fi
-  done <<<"$list"
-  (( n > 0 )) || die "identity '$want' is not among the valid identities in the .p12:"$'\n'"$list"
-  (( n == 1 )) || die "identity name '$want' is ambiguous (e.g. an old and a renewed certificate); use its SHA-1:"$'\n'"$hits"
-  printf '%s' "${hits%$'\n'}"
+# select_identity WANTED [KEYCHAIN] -> "SHA<TAB>name" of the single match; dies on none or several.
+select_identity() {
+  local want="$1" kc="${2:-}" rc=0
+  find_identity "$want" "$kc" || rc=$?
+  (( rc != 1 )) || die "identity '$want' is not among the valid identities${kc:+ in the .p12}:"$'\n'"$(security find-identity -v ${kc:+"$kc"} 2>&1 || true)"
+  (( rc == 0 )) || die "identity '$want' is ambiguous (e.g. an old and a renewed certificate); use its SHA-1:"$'\n'"$ID_ROWS"
+  printf '%s\t%s' "$ID_SHA" "$ID_NAME"
 }
 
 check_team() { # IDENTITY_NAME
@@ -168,10 +161,10 @@ explain_no_identity() {
 }
 
 # Warn 30 days before the signing certificate expires.
-check_expiry() { # SHA1
+check_expiry() { # SHA1 [KEYCHAIN]
   local all pem end
   # Capture first, and let awk read to the end: an early "exit" would SIGPIPE the writer under pipefail.
-  all="$(security find-certificate -a -Z -p "$KC")" || { warn "could not list certificates to check expiry"; return 0; }
+  all="$(security find-certificate -a -Z -p ${2:+"$2"})" || { warn "could not list certificates to check expiry"; return 0; }
   pem="$(awk -v sha="$(upper "$1")" '
     /^SHA-1 hash:/ { grab = (!done && toupper($3) == sha); next }
     grab && /BEGIN CERTIFICATE/ { on = 1 }
@@ -180,7 +173,7 @@ check_expiry() { # SHA1
   if [[ -z "$pem" ]]; then warn "could not read the signing certificate back to check its expiry"; return 0; fi
   if ! printf '%s\n' "$pem" | openssl x509 -noout -checkend 2592000 >/dev/null 2>&1; then
     end="$(printf '%s\n' "$pem" | openssl x509 -noout -enddate 2>/dev/null || true)"
-    warn "signing certificate expires within 30 days (${end#notAfter=}): renew it and update APPLE_CERTIFICATE"
+    warn "signing certificate expires within 30 days (${end#notAfter=}): renew it (and update APPLE_CERTIFICATE)"
   fi
 }
 
@@ -222,6 +215,15 @@ install_profiles() {
 do_cleanup() {
   local failed=0 entry keep=() p
   if [[ ! -d "$STATE" ]]; then log "nothing to clean up ($STATE does not exist)"; return 0; fi
+  if [[ -f "$STATE/keychain-mode" ]]; then
+    # Keychain mode created no keychain and never changed the search list.
+    if [[ -f "$STATE/profiles" ]]; then
+      while IFS= read -r p; do [[ -z "$p" ]] || rm -f "$p"; done <"$STATE/profiles"
+    fi
+    rm -rf "$STATE" || { warn "could not remove $STATE"; return 1; }
+    ok "removed the API key and profiles this job installed (keychain mode)"
+    return 0
+  fi
   while IFS= read -r entry; do
     same_path "$entry" "$KC" || keep+=("$entry")
   done < <(kc_list)
@@ -243,63 +245,69 @@ do_cleanup() {
 }
 
 do_setup() {
-  local no_notary="$1" problems pw orig=() entry out ids sel sha name n key_path
+  local no_notary="$1" problems pw orig=() entry out sel sha name key_path mode=p12 kc="" want rc
   need_cmd security base64 openssl plutil shasum
   problems="$(config_problems "$no_notary")"
   [[ -z "$problems" ]] || die "configuration problems:"$'\n'"$problems"
-  [[ ! -e "$KC" ]] || die "already set up ($KC exists); run 'ci-keychain.sh cleanup' first"
-
-  while IFS= read -r entry; do
-    if [[ -e "$entry" ]]; then orig+=("$entry")
-    else warn "dropping stale search-list entry (file missing): $entry"; fi
-  done < <(kc_list)
-  (( ${#orig[@]} > 0 )) || die "the user keychain search list is empty: run the runner in a logged-in user session (LaunchAgent), not as a LaunchDaemon"
+  [[ ! -e "$STATE" ]] || die "already set up ($STATE exists); run 'ci-keychain.sh cleanup' first"
+  [[ -n "${APPLE_CERTIFICATE:-}" ]] || mode=keychain
+  if [[ "$mode" == p12 && -z "$(kc_list)" ]]; then
+    die "the user keychain search list is empty: run the runner in a logged-in user session (LaunchAgent), not as a LaunchDaemon"
+  fi
 
   umask 077
   mkdir -p "$STATE"
-  printf '%s\n' "${orig[@]}" >"$STATE/original-search-list"
   # From here on any failure undoes the partial setup; the workflow's cleanup step then finds nothing.
-  trap 'rc=$?; if (( rc != 0 )); then warn "setup failed; removing the partial keychain"; do_cleanup || true; fi' EXIT
+  trap 'rc=$?; if (( rc != 0 )); then warn "setup failed; removing what it created"; do_cleanup || true; fi' EXIT
 
-  printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \t\r\n' | base64 --decode >"$STATE/identity.p12" 2>/dev/null \
-    || die "APPLE_CERTIFICATE is not valid base64"
-  [[ -s "$STATE/identity.p12" ]] || die "APPLE_CERTIFICATE decodes to an empty file"
+  if [[ "$mode" == p12 ]]; then
+    printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \t\r\n' | base64 --decode >"$STATE/identity.p12" 2>/dev/null \
+      || die "APPLE_CERTIFICATE is not valid base64"
+    [[ -s "$STATE/identity.p12" ]] || die "APPLE_CERTIFICATE decodes to an empty file"
 
-  pw="$(openssl rand -hex 24)"
-  security create-keychain -p "$pw" "$KC"
-  # -l lock on sleep, -u lock after the timeout; 6 h outlasts any release job.
-  security set-keychain-settings -lut 21600 "$KC"
-  security unlock-keychain -p "$pw" "$KC"
-  if ! out="$(security import "$STATE/identity.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 \
-        -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/pkgbuild 2>&1)"; then
-    printf '%s\n' "$out" >&2
-    die "importing APPLE_CERTIFICATE failed: $(import_hint "$out")"
-  fi
-  rm -f "$STATE/identity.p12"
-  # Without the partition list codesign waits on an invisible UI prompt or fails with
-  # errSecInternalComponent.
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$KC" >/dev/null
-  security list-keychains -d user -s "$KC" "${orig[@]}"
-  # security exits 0 even when it cannot persist the list (e.g. no ~/Library/Preferences): re-read it.
-  entry="$(kc_list)"; entry="${entry%%$'\n'*}"   # capture, then cut: piping into head would SIGPIPE kc_list
-  same_path "$entry" "$KC" || die "the keychain search list did not take the new keychain (first entry: ${entry:-none})"
-  ok "keychain $KC prepended to the search list"
-
-  ids="$(valid_identities)"
-  [[ -n "$ids" ]] || explain_no_identity
-  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-    sel="$(match_identity "$APPLE_SIGNING_IDENTITY" "$ids")"
+    pw="$(openssl rand -hex 24)"
+    security create-keychain -p "$pw" "$KC"
+    # -u locks after the timeout; 6 h outlasts any release job. No -l: a runner that sleeps
+    # mid-job would lock the keychain under a running codesign.
+    security set-keychain-settings -ut 21600 "$KC"
+    security unlock-keychain -p "$pw" "$KC"
+    if ! out="$(security import "$STATE/identity.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 \
+          -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/pkgbuild 2>&1)"; then
+      printf '%s\n' "$out" >&2
+      die "importing APPLE_CERTIFICATE failed: $(import_hint "$out")"
+    fi
+    rm -f "$STATE/identity.p12"
+    # Without the partition list codesign waits on an invisible UI prompt or fails with
+    # errSecInternalComponent.
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$KC" >/dev/null
+    # Read the search list right before writing it: a concurrent job on a self-hosted runner may
+    # have added or removed its own keychain since this job started.
+    while IFS= read -r entry; do
+      if [[ -e "$entry" ]]; then orig+=("$entry")
+      else warn "dropping stale search-list entry (file missing): $entry"; fi
+    done < <(kc_list)
+    printf '%s\n' ${orig[@]+"${orig[@]}"} >"$STATE/original-search-list"
+    security list-keychains -d user -s "$KC" ${orig[@]+"${orig[@]}"}
+    # security exits 0 even when it cannot persist the list (e.g. no ~/Library/Preferences): re-read it.
+    entry="$(kc_list)"; entry="${entry%%$'\n'*}"   # capture, then cut: piping into head would SIGPIPE kc_list
+    same_path "$entry" "$KC" || die "the keychain search list did not take the new keychain (first entry: ${entry:-none})"
+    ok "keychain $KC prepended to the search list"
+    kc="$KC"
+    rc=0; find_identity "" "$KC" || rc=$?
+    (( rc != 1 )) || explain_no_identity
   else
-    sel="$(printf '%s\n' "$ids" | awk -F'\t' '$2 ~ /^Developer ID Application: /')"
-    n="$(printf '%s' "$sel" | awk 'NF {c++} END {print c+0}')"
-    (( n == 1 )) || die "expected exactly one 'Developer ID Application' identity in the .p12, found $n; set APPLE_SIGNING_IDENTITY (name or SHA-1):"$'\n'"$ids"
+    : >"$STATE/keychain-mode"
+    log "keychain mode: APPLE_CERTIFICATE unset, using the identity already on the search list"
   fi
+
+  want="${APPLE_SIGNING_IDENTITY:-Developer ID Application: }"
+  sel="$(select_identity "$want" "$kc")"
   sha="${sel%%$'\t'*}"; name="${sel#*$'\t'}"
   check_team "$name"
   ok "signing identity: $name ($sha)"
-  check_expiry "$sha"
+  check_expiry "$sha" "$kc"
   if [[ -n "${APPLE_INSTALLER_SIGNING_IDENTITY:-}" ]]; then
-    sel="$(match_identity "$APPLE_INSTALLER_SIGNING_IDENTITY" "$ids")"
+    sel="$(select_identity "$APPLE_INSTALLER_SIGNING_IDENTITY" "$kc")"
     check_team "${sel#*$'\t'}"
     ok "installer identity: ${sel#*$'\t'}"
   fi
@@ -316,10 +324,10 @@ do_setup() {
     [[ -n "${APPLE_API_ISSUER:-}" ]] || warn "APPLE_API_ISSUER unset: the API key is used as an individual key"
   fi
 
-  emit_env CI_KEYCHAIN "$KC"
+  [[ "$mode" == keychain ]] || emit_env CI_KEYCHAIN "$KC"
   emit_env APPLE_SIGNING_IDENTITY "$sha"
   trap - EXIT
-  printf '%s\n' "$KC"
+  if [[ "$mode" == keychain ]]; then printf 'keychain\n'; else printf '%s\n' "$KC"; fi
 }
 
 main() {

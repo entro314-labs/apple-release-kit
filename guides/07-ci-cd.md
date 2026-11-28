@@ -42,7 +42,8 @@ sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch
   does this.
 - Install Apple's Developer ID G2 intermediate certificate (apple.com/certificateauthority) on older machines,
   or imported identities show as `CSSMERR_TP_NOT_TRUSTED`.
-- A keychain created with `-lut` locks when the machine sleeps. Disable sleep on runner Macs.
+- A keychain created with `-l` locks when the machine sleeps; `ci-keychain.sh` uses `-ut` (timeout only).
+  Still disable sleep on runner Macs: a sleeping runner stalls the job.
 - Scripts with CRLF line endings fail with `bash\r: No such file or directory`. Commit a `.gitattributes`
   with `*.sh text eol=lf`.
 - Select Xcode with `DEVELOPER_DIR` (per job), not `sudo xcode-select -s` (machine-wide, needs sudo).
@@ -193,20 +194,26 @@ not "Mac App Distribution". How to create it: `01-certificates-and-credentials.m
 
 ## 4. Keychain handling
 
-`scripts/ci-keychain.sh setup` (then `cleanup` in an `always()` step) does the following, in this order:
+`scripts/ci-keychain.sh setup` (then `cleanup` in an `always()` step) has two modes. **Keychain mode**
+(`APPLE_CERTIFICATE` unset, `APPLE_SIGNING_IDENTITY` set) is the self-hosted convention: the identity
+already sits in the runner user's login keychain, so setup only checks it (valid, unambiguous, right
+team, expiry), installs profiles and writes the .p8; it creates no keychain and never touches the
+search list, and cleanup removes only what it wrote. **p12 mode** does the following, in this order:
 
 1. Validates every input first and reports all problems at once: .p12 and password present; notary groups
    complete or absent; issuer is a UUID; `APPLE_TEAM_ID` well-formed.
-2. Saves the current user search list to `original-search-list` in its state directory (`$CI_KEYCHAIN_DIR`,
-   else `$RUNNER_TEMP/ci-keychain`, else `$TMPDIR/ci-keychain`). Entries whose file no longer exists (left
-   over from a crashed job) are dropped with a warning. If any later step fails, setup runs cleanup itself.
-3. `security create-keychain -p RANDOM`, then `set-keychain-settings -lut 21600` (locks after 6 h or on
-   sleep), then `unlock-keychain`.
+2. Creates its state directory in its state directory (`$CI_KEYCHAIN_DIR`,
+   else `$RUNNER_TEMP/ci-keychain`, else `$TMPDIR/ci-keychain`). If any later step fails, setup runs
+   cleanup itself.
+3. `security create-keychain -p RANDOM`, then `set-keychain-settings -ut 21600` (locks after 6 h; no `-l`,
+   which would lock it when the machine sleeps mid-job), then `unlock-keychain`.
 4. `security import … -f pkcs12 -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/pkgbuild`, then deletes the decoded .p12.
 5. `security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k PASSWORD KC`. Without it, codesign
    waits on an invisible UI prompt or fails with `errSecInternalComponent`.
-6. `security list-keychains -d user -s KC <previous entries>` prepends the keychain, then reads the list back.
-   `security` exits 0 even when it could not save the list.
+6. Reads the user search list (right before writing it: a concurrent job may have changed it), drops
+   entries whose file no longer exists (left over from a crashed job), saves it to
+   `original-search-list`, then `security list-keychains -d user -s KC <those entries>` prepends the
+   keychain and reads the list back. `security` exits 0 even when it could not save the list.
 7. Lists valid identities with `security find-identity -v KC`. Do not pass `-p codesigning`: it hides
    Developer ID Installer identities. Then it picks the one Developer ID Application identity (or checks
    `APPLE_SIGNING_IDENTITY`), checks that its name ends in `(APPLE_TEAM_ID)`, warns 30 days before expiry, and exports
