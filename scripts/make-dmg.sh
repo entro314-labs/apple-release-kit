@@ -238,7 +238,9 @@ STAGE="$WORK/stage"
 mkdir -p "$STAGE"
 log "staging $APP_ITEM"
 ditto "$APP" "$STAGE/$APP_ITEM"
-xattr -cr "$STAGE/$APP_ITEM"          # quarantine / Finder detritus; the seal does not cover xattrs
+# Only the quarantine flag: codesign keeps the signatures of non-Mach-O code (scripts, plists) in
+# com.apple.cs.* xattrs, so clearing every xattr breaks a valid app.
+xattr -dr com.apple.quarantine "$STAGE/$APP_ITEM" 2>/dev/null || true
 out="$(codesign --verify --deep --strict "$STAGE/$APP_ITEM" 2>&1)" || die "staged copy does not verify: $out"
 ln -s /Applications "$STAGE/Applications"
 

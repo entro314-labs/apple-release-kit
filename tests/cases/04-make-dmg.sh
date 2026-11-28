@@ -35,3 +35,10 @@ check "--background with --layout plain: refused"
 run "$SH" "$SCRIPTS/make-dmg.sh" --app "$APP" --out "$D/x.img" --layout plain --allow-unstapled
 [[ $RC == 1 && "$ERR" == *"must end in .dmg"* ]]
 check "--out without .dmg: refused"
+# make-dmg keeps the signatures codesign stores in xattrs (non-Mach-O code such as scripts).
+STAPP="$FX/scripted/Scripted.app"; mkdir -p "$FX/scripted"; mk_app "$STAPP"
+mkdir -p "$STAPP/Contents/Helpers"; printf '#!/bin/sh\necho hi\n' > "$STAPP/Contents/Helpers/run.sh"; chmod +x "$STAPP/Contents/Helpers/run.sh"
+/usr/bin/codesign -f -s - "$STAPP/Contents/Helpers/run.sh" 2>/dev/null; adhoc_sign "$STAPP"
+run "$SH" "$SCRIPTS/make-dmg.sh" --app "$STAPP" --out "$D/scripted.dmg" --layout plain --allow-unstapled
+[[ $RC == 0 && -f "$D/scripted.dmg" ]]
+check "app with a signed helper script: its xattr-held signature survives staging"

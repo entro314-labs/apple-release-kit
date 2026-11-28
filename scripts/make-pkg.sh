@@ -82,12 +82,18 @@ if (( UNSIGNED )); then
 else
   [[ -n "$IDENTITY" ]] || die "no installer identity: pass --identity \"Developer ID Installer: Name (TEAMID)\" or set INSTALLER_IDENTITY (--unsigned for local tests)"
   case "$IDENTITY" in
-    *"Developer ID Application"*|*"Apple Development"*|*"Apple Distribution"*|*"Mac Developer:"*)
-      die "$IDENTITY signs code, not packages: use a \"Developer ID Installer\" identity" ;;
+    *"Developer ID Application"*|*"Apple Development"*|*"Apple Distribution"*|*"Mac Developer:"*|*"3rd Party Mac Developer"*|*"Mac App Distribution"*|*"Mac Installer Distribution"*)
+      die "$IDENTITY cannot sign a package for distribution outside the App Store: use a \"Developer ID Installer\" identity" ;;
   esac
-  # No -p codesigning here: that policy hides Installer identities.
+  # No -p codesigning here: that policy hides Installer identities. Resolve a name or a SHA-1 to the
+  # one matching row and require a Developer ID Installer certificate there.
   ids="$(security find-identity -v 2>&1)" || die "security find-identity failed: $ids"
-  contains "$ids" "$IDENTITY" || die "installer identity not in the keychain search list: $IDENTITY (check: security find-identity -v)"
+  want="$(printf '%s' "$IDENTITY" | tr '[:lower:]' '[:upper:]')"
+  rows="$(printf '%s\n' "$ids" | awk -v id="$IDENTITY" -v sha="$want" '$2 == sha || index($0, "\"" id "\"") || index($0, id "\"")' | sort -u -k2,2)"
+  [[ -n "$rows" ]] || die "installer identity not in the keychain search list: $IDENTITY (check: security find-identity -v)"
+  [[ "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" == 1 ]] || die "installer identity '$IDENTITY' is ambiguous; use its SHA-1:
+$rows"
+  contains "$rows" '"Developer ID Installer:' || die "'$IDENTITY' is not a Developer ID Installer certificate: $rows"
 fi
 
 # ---------------------------------------------------------------- helpers
@@ -122,7 +128,8 @@ fi
 ROOT="$WORK/root"
 mkdir -p "$ROOT" "$WORK/pkgs"
 ditto "$APP" "$ROOT/$APP_ITEM"
-xattr -cr "$ROOT/$APP_ITEM"
+# Only the quarantine flag: com.apple.cs.* xattrs hold the signatures of non-Mach-O code.
+xattr -dr com.apple.quarantine "$ROOT/$APP_ITEM" 2>/dev/null || true
 
 out="$(pkgbuild --analyze --root "$ROOT" "$WORK/component.plist" 2>&1)" || die "pkgbuild --analyze failed: $out"
 # BundleIsRelocatable=true (the default before macOS 27) makes Installer "upgrade" a copy of the
@@ -166,8 +173,9 @@ sig="$(pkgutil --check-signature "$WORK/product.pkg" 2>&1)" || true
 if (( UNSIGNED )); then
   contains "$sig" "no signature" || fails+=("expected an unsigned package, pkgutil says: $sig")
 else
-  contains "$sig" "Status: signed" || fails+=("package signature invalid: $sig")
-  contains "$sig" "Developer ID Installer" || warn "package is not signed with a Developer ID Installer certificate: $sig"
+  contains "$sig" "Status: signed by a developer certificate issued by Apple for distribution" \
+    || fails+=("package signature is not a trusted Apple distribution signature: $sig")
+  contains "$sig" "Developer ID Installer:" || fails+=("package is not signed with a Developer ID Installer certificate: $sig")
 fi
 out="$(pkgutil --expand-full "$WORK/product.pkg" "$WORK/expanded" 2>&1)" || die "pkgutil --expand-full failed: $out"
 contains "$(cat "$WORK/expanded/Distribution")" "hostArchitectures=" || fails+=("Distribution lacks hostArchitectures")

@@ -25,11 +25,14 @@ else
 fi
 
 run "$SH" "$SCRIPTS/make-pkg.sh" --app "$APP" --out "$D/a.pkg" --identity "Developer ID Application: Test Corp (TEAMID)"
-[[ $RC == 1 && "$ERR" == *"signs code, not packages"* && ! -e "$D/a.pkg" ]]
-check "Developer ID Application identity: refused (signs code, not packages)"
+[[ $RC == 1 && "$ERR" == *"use a \"Developer ID Installer\" identity"* && ! -e "$D/a.pkg" ]]
+check "Developer ID Application identity: refused (packages need Developer ID Installer)"
 run env INSTALLER_IDENTITY="Developer ID Installer: Test Corp (TEAMID)" "$SH" "$SCRIPTS/make-pkg.sh" --app "$APP" --out "$D/b.pkg" --unsigned --allow-unstapled
 [[ $RC == 1 && "$ERR" == *"--unsigned conflicts"* ]]
 check "--unsigned with an installer identity configured: refused"
 run "$SH" "$SCRIPTS/make-pkg.sh" --app "$APP" --out "$D/c.pkg" --unsigned
 [[ $RC == 1 && "$ERR" == *"no stapled notarization ticket"* && ! -e "$D/c.pkg" ]]
 check "unstapled app without --allow-unstapled: refused"
+run "$SH" "$SCRIPTS/make-pkg.sh" --app "$APP" --out "$D/m.pkg" --identity "3rd Party Mac Developer Installer: Test Corp (TEAMID)" --allow-unstapled
+[[ $RC == 1 && "$ERR" == *"cannot sign a package for distribution outside the App Store"* ]]
+check "Mac App Store installer identity: refused for a Developer ID package"
