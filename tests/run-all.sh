@@ -31,7 +31,7 @@ done
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/release-tests.XXXXXX")" || exit 2
 ROOT="$(cd "$ROOT" && pwd -P)"   # physical path: scripts print resolved paths
 FX="$ROOT/fixtures"
-# shellcheck disable=SC2329 # called by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # called by the EXIT trap (older shellcheck: SC2317)
 cleanup() {
   local dev
   # Detach anything left mounted from the temp dir (a failed script may leave an image attached).

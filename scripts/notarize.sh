@@ -130,6 +130,7 @@ assess() {
 
 submit() {
   notary_auth_init
+  # shellcheck disable=SC2119 # notary_check's optional argument is its attempt count, not $1
   notary_check || die "notary credentials rejected (see above)"
   notary_submit "$1" "$BASE" || die "notarization failed for $(basename "$ART"); files in $LOG_DIR"
 }
