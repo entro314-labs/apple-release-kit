@@ -8,12 +8,12 @@ for every common macOS toolchain. Signing, notarization and packaging follow in 
 
 ```bash
 # Xcode project/workspace: archive → exportArchive (developer-id) → build/MyApp.app
-PROJECT=MyApp.xcodeproj SCHEME=MyApp TEAM_ID=TEAMID \
-SIGN_IDENTITY="Developer ID Application: Jane Doe (TEAMID)" \
+PROJECT=MyApp.xcodeproj SCHEME=MyApp APPLE_TEAM_ID=TEAMID \
+APPLE_SIGNING_IDENTITY="Developer ID Application: Jane Doe (TEAMID)" \
   scripts/build-app.sh --kind xcode --out build --version 1.4.2 --build 142 --universal
 
 # SwiftPM package without an Xcode project: per-arch build → lipo → bundle → scripts/sign.sh
-APP_NAME=MyApp BUNDLE_ID=com.example.app SIGN_IDENTITY="Developer ID Application: Jane Doe (TEAMID)" \
+APP_NAME=MyApp BUNDLE_ID=com.example.app APPLE_SIGNING_IDENTITY="Developer ID Application: Jane Doe (TEAMID)" \
 ENTITLEMENTS=MyApp.entitlements INFO_PLIST=Info.plist ICON_FILE=AppIcon.icns \
   scripts/build-app.sh --kind swiftpm --out build --version 1.4.2 --build 142 --universal
 ```
@@ -99,16 +99,16 @@ xcodebuild -exportArchive -archivePath build/MyApp.xcarchive \
 
 ### Signing with build-app.sh
 
-| `SIGN_IDENTITY` | Archive | ExportOptions |
+| `APPLE_SIGNING_IDENTITY` | Archive | ExportOptions |
 |---|---|---|
-| set (name or SHA-1) | `CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=$SIGN_IDENTITY` on every target | `signingStyle` `manual`, `signingCertificate` = `SIGN_IDENTITY`, `provisioningProfiles` from `EXPORT_PROVISIONING_PROFILES` |
-| unset | project settings + `-allowProvisioningUpdates` (+ `-authenticationKey*` when `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER` are all set) | `signingStyle` `automatic`, no `signingCertificate` |
+| set (name or SHA-1) | `CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY` on every target | `signingStyle` `manual`, `signingCertificate` = `APPLE_SIGNING_IDENTITY`, `provisioningProfiles` from `EXPORT_PROVISIONING_PROFILES` |
+| unset | project settings + `-allowProvisioningUpdates` (+ `-authenticationKey*` when `APPLE_API_KEY_PATH`, `APPLE_API_KEY` and `APPLE_API_ISSUER` are all set) | `signingStyle` `automatic`, no `signingCertificate` |
 | `-` (ad-hoc) | refused | refused |
 
 - Manual style needs only the Developer ID Application identity in the keychain. The project's
   Release configuration may stay on automatic signing.
 - Targets with entitlements that need a profile (iCloud, push, associated domains…) need three things:
-  1. the Developer ID profile installed (CI: `MACOS_PROVISIONING_PROFILES` with `ci-keychain.sh`);
+  1. the Developer ID profile installed (CI: `APPLE_PROVISIONING_PROFILES` with `ci-keychain.sh`);
   2. `PROVISIONING_PROFILE_SPECIFIER` on that target in the project's Release configuration (the archive
      step gets no profile from the command line);
   3. its mapping for the export:
@@ -116,7 +116,7 @@ xcodebuild -exportArchive -archivePath build/MyApp.xcarchive \
      EXPORT_PROVISIONING_PROFILES="com.example.app=Example App Developer ID;com.example.app.ext=Example Extension Developer ID"
      ```
      One `bundle ID=profile name or UUID` pair per target, separated by `;`, no spaces around `=` or `;`.
-     Ignored when `SIGN_IDENTITY` is unset.
+     Ignored when `APPLE_SIGNING_IDENTITY` is unset.
 
 ### ExportOptions.plist
 
@@ -241,7 +241,7 @@ lipo -create -output MyApp.app/Contents/MacOS/MyApp stage/arm64/MyApp stage/x86_
   "resource fork, Finder information, or similar detritus not allowed".
 - Info.plist keys `swift build` never writes: §9. `$(VAR)` placeholders are not expanded outside
   Xcode; `build-app.sh` fails if one survives.
-- Sign with `scripts/sign.sh` (inside-out). For local runs, `SIGN_IDENTITY=-` is ad-hoc:
+- Sign with `scripts/sign.sh` (inside-out). For local runs, `APPLE_SIGNING_IDENTITY=-` is ad-hoc:
   - It is never distributable.
   - Each rebuild changes the cdhash, so TCC grants (Accessibility, Screen Recording, Automation)
     reset every time. A stable self-signed development identity keeps them.

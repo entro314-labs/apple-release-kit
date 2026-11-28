@@ -287,7 +287,7 @@ ditto -x -k Example-1.2.3.zip /tmp/check && codesign --verify --deep --strict /t
 
 ```bash
 scripts/make-pkg.sh --app build/Example.app --out dist/Example-1.2.3.pkg \
-  --identity "Developer ID Installer: Example Corp (TEAMID)"     # or INSTALLER_IDENTITY in release.env
+  --identity "Developer ID Installer: Example Corp (TEAMID)"     # or APPLE_INSTALLER_SIGNING_IDENTITY in release.env
 scripts/notarize.sh dist/Example-1.2.3.pkg
 ```
 

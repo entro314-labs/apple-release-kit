@@ -23,14 +23,14 @@ Options:
   --app PATH          the .app to package (signed, notarized and stapled)
   --out FILE.pkg      output package; written only after every check passes
   --identity ID       "Developer ID Installer: Name (TEAMID)" or its SHA-1
-                      (default: $INSTALLER_IDENTITY)
+                      (default: $APPLE_INSTALLER_SIGNING_IDENTITY)
   --version V         package version (default: the app's CFBundleShortVersionString)
   --unsigned          build without signing (local tests only; cannot be notarized)
   --allow-unstapled   accept an app without a stapled ticket (local tests only)
   -h, --help          show this help
 
 Environment (CLI flags win; also read from ${RELEASE_ENV:-./release.env}):
-  INSTALLER_IDENTITY  default for --identity
+  APPLE_INSTALLER_SIGNING_IDENTITY  default for --identity
   BUNDLE_ID           package identifier (default: the app's CFBundleIdentifier)
 
 Example:
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 load_env "${RELEASE_ENV:-release.env}"
-IDENTITY="${IDENTITY:-${INSTALLER_IDENTITY:-}}"
+IDENTITY="${IDENTITY:-${APPLE_INSTALLER_SIGNING_IDENTITY:-}}"
 
 # ---------------------------------------------------------------- validation
 [[ "$(uname -s)" == Darwin ]] || die "macOS only"
@@ -80,7 +80,7 @@ if (( UNSIGNED )); then
   [[ -z "$IDENTITY" ]] || die "--unsigned conflicts with an installer identity ($IDENTITY)"
   warn "building an UNSIGNED package (--unsigned): Gatekeeper rejects it and it cannot be notarized"
 else
-  [[ -n "$IDENTITY" ]] || die "no installer identity: pass --identity \"Developer ID Installer: Name (TEAMID)\" or set INSTALLER_IDENTITY (--unsigned for local tests)"
+  [[ -n "$IDENTITY" ]] || die "no installer identity: pass --identity \"Developer ID Installer: Name (TEAMID)\" or set APPLE_INSTALLER_SIGNING_IDENTITY (--unsigned for local tests)"
   case "$IDENTITY" in
     *"Developer ID Application"*|*"Apple Development"*|*"Apple Distribution"*|*"Mac Developer:"*|*"3rd Party Mac Developer"*|*"Mac App Distribution"*|*"Mac Installer Distribution"*)
       die "$IDENTITY cannot sign a package for distribution outside the App Store: use a \"Developer ID Installer\" identity" ;;

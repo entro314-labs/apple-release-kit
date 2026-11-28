@@ -46,6 +46,6 @@ mkdir -p "$D/adhoc"; ditto "$APP" "$D/adhoc/TestApp.app"; : > "$CALLS"
 run env NOTARY_PROFILE=TestProfile "$SH" "$SCRIPTS/notarize.sh" "$D/adhoc/TestApp.app" --log-dir "$D/adhoc/logs"
 [[ $RC == 1 && "$ERR" == *"not signed with a Developer ID Application certificate"* ]] && ! grep -q "notarytool submit" "$CALLS"
 check "ad-hoc signature: refused before any submission"
-run env NOTARY_KEY_ID=ABC123 NOTARY_PROFILE=TestProfile FAKE_DEVID=1 "$SH" "$SCRIPTS/notarize.sh" "$D/adhoc/TestApp.app" --log-dir "$D/adhoc/logs"
-[[ $RC == 1 && "$ERR" == *"incomplete API key credentials, missing: NOTARY_KEY_PATH"* ]]
+run env APPLE_API_KEY=ABC123 NOTARY_PROFILE=TestProfile FAKE_DEVID=1 "$SH" "$SCRIPTS/notarize.sh" "$D/adhoc/TestApp.app" --log-dir "$D/adhoc/logs"
+[[ $RC == 1 && "$ERR" == *"incomplete API key credentials, missing: APPLE_API_KEY_PATH"* ]]
 check "partial API key next to a profile: hard error, no fall-through"

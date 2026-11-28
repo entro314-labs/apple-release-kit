@@ -68,11 +68,11 @@ jobs:
       # Below the 60-minute step timeouts, so notarytool stops first and leaves its resume hint.
       NOTARY_TIMEOUT: 50m
       # Notarization credentials for scripts/lib/notary-auth.sh (the .p8 itself is written by
-      # ci-keychain.sh, which exports NOTARY_KEY_PATH).
-      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-      NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-      NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+      # ci-keychain.sh, which exports APPLE_API_KEY_PATH).
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
 
     steps:
       - name: Resolve tag, version and build number
@@ -178,16 +178,16 @@ jobs:
             *) echo "::error::unexpected release state: $state"; exit 1 ;;
           esac
 
-      # TEAM_ID from the repository variable wins over release.env; the result is written to
+      # APPLE_TEAM_ID from the repository variable wins over release.env; the result is written to
       # GITHUB_ENV once, for every later step.
       - name: Load release configuration
         env:
-          TEAM_ID: ${{ vars.TEAM_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           source scripts/lib/common.sh
           load_env "${RELEASE_ENV:-release.env}"
-          require_vars APP_NAME TEAM_ID
+          require_vars APP_NAME APPLE_TEAM_ID
           # This workflow has no sign_update/appcast step: it cannot deliver a Sparkle update.
           if [[ -n "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" ]]; then
             echo "::error::release.env configures Sparkle (APPCAST_URL/SPARKLE_PUBLIC_KEY), which this workflow does not publish; release Sparkle apps with scripts/release.sh"; exit 1
@@ -202,7 +202,7 @@ jobs:
           if [[ -z "${REQUIRED_ARCHS:-}" ]]; then
             if [[ "$UNIVERSAL" == true ]]; then REQUIRED_ARCHS="arm64 x86_64"; else REQUIRED_ARCHS="arm64"; fi
           fi
-          for key in APP_NAME TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY BUILD_KIND DMG_LAYOUT UNIVERSAL REQUIRED_ARCHS; do
+          for key in APP_NAME APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY BUILD_KIND DMG_LAYOUT UNIVERSAL REQUIRED_ARCHS; do
             if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
           done
           # GitHub rewrites spaces in asset names; choose names that survive the upload unchanged.
@@ -233,10 +233,10 @@ jobs:
       - name: Import signing identity into a temporary keychain
         id: keychain
         env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          MACOS_PROVISIONING_PROFILES: ${{ secrets.MACOS_PROVISIONING_PROFILES }}
-          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILES: ${{ secrets.APPLE_PROVISIONING_PROFILES }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
         run: scripts/ci-keychain.sh setup
 
       - name: Preflight
@@ -266,7 +266,7 @@ jobs:
           # ditto keeps symlinks and resource forks; plain "zip -r" follows symlinks and breaks
           # framework seals ("bundle format is ambiguous").
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/$ASSET_BASE.zip"
-          scripts/make-dmg.sh --app "$APP" --out "$DIST/$ASSET_BASE.dmg" --layout "$DMG_LAYOUT" --sign "$SIGN_IDENTITY"
+          scripts/make-dmg.sh --app "$APP" --out "$DIST/$ASSET_BASE.dmg" --layout "$DMG_LAYOUT" --sign "$APPLE_SIGNING_IDENTITY"
 
       # The DMG is a new container built after the app's submission: its ticket is looked up by
       # its own code-directory hash, so it needs its own submission.

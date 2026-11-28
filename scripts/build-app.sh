@@ -39,23 +39,23 @@ Usage: build-app.sh --kind xcode|swiftpm --out DIR [--platform macos|ios] [--ver
 Configuration (environment, or KEY=VALUE lines in $RELEASE_ENV, default ./release.env):
   common   APP_NAME       app/bundle name (swiftpm: required; xcode: checked against the export)
            BUNDLE_ID      CFBundleIdentifier (swiftpm: required; xcode: checked if set)
-           SIGN_IDENTITY  "Developer ID Application: Name (TEAMID)" or SHA-1.
+           APPLE_SIGNING_IDENTITY  "Developer ID Application: Name (TEAMID)" or SHA-1.
                           xcode: set → manual export signing with this certificate;
                                  unset → automatic signing (-allowProvisioningUpdates).
                           swiftpm: required; "-" means ad-hoc (local testing only, not notarizable).
            ENTITLEMENTS   entitlements plist (swiftpm: passed to sign.sh)
-  xcode    PROJECT | WORKSPACE (exactly one), SCHEME, TEAM_ID (all required)
+  xcode    PROJECT | WORKSPACE (exactly one), SCHEME, APPLE_TEAM_ID (all required)
            DEVELOPER_DIR  full Xcode; auto-resolved when xcode-select points at Command Line Tools
            EXPORT_PROVISIONING_PROFILES  manual signing only: "bundleid=Profile Name;bundleid2=Other"
                           → ExportOptions provisioningProfiles (targets with restricted entitlements)
-           NOTARY_KEY_PATH/NOTARY_KEY_ID/NOTARY_ISSUER  App Store Connect team API key; with
+           APPLE_API_KEY_PATH/APPLE_API_KEY/APPLE_API_ISSUER  App Store Connect team API key; with
                           automatic signing these are passed as -authenticationKey* (CI, no Xcode login)
   ios      Archive signing is the project's own (CODE_SIGN_* are never overridden: on the command
            line they would apply to every target, CocoaPods and SwiftPM targets included).
            EXPORT_PROVISIONING_PROFILES set → manual export with those App Store profiles and
                           DISTRIBUTION_IDENTITY (default "Apple Distribution");
                           unset → automatic export (-allowProvisioningUpdates, plus the
-                          NOTARY_KEY_* App Store Connect API key when all three are set)
+                          APPLE_API_KEY* App Store Connect API key when all three are set)
   swiftpm  PACKAGE_PATH   package root (default .)
            SWIFT_PRODUCT  executable product (default APP_NAME); becomes CFBundleExecutable
            INFO_PLIST     Info.plist template (optional; keys below are always set by this script)
@@ -236,10 +236,10 @@ verify_ipa() {
 # falls back to its signed-in account), and that is said out loud instead of happening silently.
 xcode_auth() {
   XC_AUTH=(-allowProvisioningUpdates)
-  if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER:-}" ]]; then
-    XC_AUTH+=(-authenticationKeyPath "$NOTARY_KEY_PATH" -authenticationKeyID "$NOTARY_KEY_ID" -authenticationKeyIssuerID "$NOTARY_ISSUER")
-  elif [[ -n "${NOTARY_KEY_PATH:-}${NOTARY_KEY_ID:-}" ]]; then
-    warn "API key not passed to xcodebuild: it needs NOTARY_KEY_PATH, NOTARY_KEY_ID and NOTARY_ISSUER (a team key); using Xcode's signed-in account"
+  if [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+    XC_AUTH+=(-authenticationKeyPath "$APPLE_API_KEY_PATH" -authenticationKeyID "$APPLE_API_KEY" -authenticationKeyIssuerID "$APPLE_API_ISSUER")
+  elif [[ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY:-}" ]]; then
+    warn "API key not passed to xcodebuild: it needs APPLE_API_KEY_PATH, APPLE_API_KEY and APPLE_API_ISSUER (a team key); using Xcode's signed-in account"
   fi
 }
 
@@ -291,26 +291,26 @@ zip_dsyms() {
 
 build_xcode() {
   local settings=() auth=() style archive opts exportdir apps name app out
-  require_vars SCHEME TEAM_ID
+  require_vars SCHEME APPLE_TEAM_ID
   xcode_source
   resolve_developer_dir
   need_cmd xcodebuild lipo plutil ditto codesign
 
   # Signing: an explicit identity means manual export signing with that certificate; no identity
   # means automatic signing, which may create/download certificates and profiles.
-  if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-    [[ "$SIGN_IDENTITY" != "-" ]] || die "SIGN_IDENTITY=- (ad-hoc) cannot produce a developer-id export"
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    [[ "$APPLE_SIGNING_IDENTITY" != "-" ]] || die "APPLE_SIGNING_IDENTITY=- (ad-hoc) cannot produce a developer-id export"
     style=manual
   else
     style=automatic
     xcode_auth; auth=("${XC_AUTH[@]}")
-    log "SIGN_IDENTITY unset: automatic signing for team $TEAM_ID"
+    log "APPLE_SIGNING_IDENTITY unset: automatic signing for team $APPLE_TEAM_ID"
   fi
 
-  settings=(ONLY_ACTIVE_ARCH=NO ENABLE_HARDENED_RUNTIME=YES "DEVELOPMENT_TEAM=$TEAM_ID")
+  settings=(ONLY_ACTIVE_ARCH=NO ENABLE_HARDENED_RUNTIME=YES "DEVELOPMENT_TEAM=$APPLE_TEAM_ID")
   # Manual export needs a matching archive signature: without these, a CI machine with only a
   # Developer ID certificate fails the archive step looking for an "Apple Development" identity.
-  if [[ "$style" == manual ]]; then settings+=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$SIGN_IDENTITY"); fi
+  if [[ "$style" == manual ]]; then settings+=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY"); fi
   if [[ -n "$VERSION" ]]; then settings+=("MARKETING_VERSION=$VERSION"); fi
   if [[ -n "$BUILD" ]]; then settings+=("CURRENT_PROJECT_VERSION=$BUILD"); fi
   if (( UNIVERSAL )); then settings+=("ARCHS=arm64 x86_64"); fi
@@ -326,10 +326,10 @@ build_xcode() {
   [[ -f "$SCRIPT_DIR/../templates/ExportOptions-developer-id.plist" ]] || die "missing templates/ExportOptions-developer-id.plist"
   opts="$OUT/xcode/ExportOptions.plist"
   cp "$SCRIPT_DIR/../templates/ExportOptions-developer-id.plist" "$opts"
-  "$PB" -c "Set :teamID \"$TEAM_ID\"" "$opts"
+  "$PB" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
   "$PB" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
-    "$PB" -c "Set :signingCertificate \"$SIGN_IDENTITY\"" "$opts"
+    "$PB" -c "Set :signingCertificate \"$APPLE_SIGNING_IDENTITY\"" "$opts"
     # Targets with restricted entitlements (iCloud, push, ...) need a Developer ID profile each.
     add_profiles "$opts"
   else
@@ -359,7 +359,7 @@ build_xcode() {
 
 build_ios() {
   local settings=() auth=() style archive opts exportdir ipas name ipa
-  require_vars SCHEME TEAM_ID
+  require_vars SCHEME APPLE_TEAM_ID
   xcode_source
   resolve_developer_dir
   need_cmd xcodebuild plutil ditto codesign
@@ -373,10 +373,10 @@ build_ios() {
   else
     style=automatic
     xcode_auth; auth=("${XC_AUTH[@]}")
-    log "EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $TEAM_ID"
+    log "EXPORT_PROVISIONING_PROFILES unset: automatic export signing for team $APPLE_TEAM_ID"
   fi
 
-  settings=("DEVELOPMENT_TEAM=$TEAM_ID")
+  settings=("DEVELOPMENT_TEAM=$APPLE_TEAM_ID")
   if [[ -n "$VERSION" ]]; then settings+=("MARKETING_VERSION=$VERSION"); fi
   if [[ -n "$BUILD" ]]; then settings+=("CURRENT_PROJECT_VERSION=$BUILD"); fi
 
@@ -391,7 +391,7 @@ build_ios() {
   [[ -f "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" ]] || die "missing templates/ExportOptions-app-store.plist"
   opts="$OUT/xcode/ExportOptions.plist"
   cp "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" "$opts"
-  "$PB" -c "Set :teamID \"$TEAM_ID\"" "$opts"
+  "$PB" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
   "$PB" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
     plist_set "$opts" signingCertificate string "${DISTRIBUTION_IDENTITY:-Apple Distribution}"
@@ -434,7 +434,7 @@ merge_slices() {
 
 build_swiftpm() {
   local pkg product arch bin first app plist minos f sign_args deps dep src
-  require_vars APP_NAME BUNDLE_ID SIGN_IDENTITY
+  require_vars APP_NAME BUNDLE_ID APPLE_SIGNING_IDENTITY
   need_cmd swift lipo ditto plutil codesign file vtool otool dsymutil
   pkg="${PACKAGE_PATH:-.}"
   [[ -f "$pkg/Package.swift" ]] || die "no Package.swift in $pkg (set PACKAGE_PATH)"
@@ -537,8 +537,8 @@ build_swiftpm() {
   dsymutil "$app/Contents/MacOS/$product" -o "$app.dSYM" >"$LOG_DIR/dsymutil.log" 2>&1 \
     || die "dsymutil failed; see $LOG_DIR/dsymutil.log"
 
-  if [[ "$SIGN_IDENTITY" == "-" ]]; then warn "SIGN_IDENTITY=- : ad-hoc signature, local testing only (cannot be notarized)"; fi
-  sign_args=(--app "$app" --identity "$SIGN_IDENTITY")
+  if [[ "$APPLE_SIGNING_IDENTITY" == "-" ]]; then warn "APPLE_SIGNING_IDENTITY=- : ad-hoc signature, local testing only (cannot be notarized)"; fi
+  sign_args=(--app "$app" --identity "$APPLE_SIGNING_IDENTITY")
   if [[ -n "${ENTITLEMENTS:-}" ]]; then sign_args+=(--entitlements "$ENTITLEMENTS"); fi
   "$SCRIPT_DIR/sign.sh" "${sign_args[@]}" >&2 || die "sign.sh failed for $app"
 

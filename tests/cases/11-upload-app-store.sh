@@ -3,7 +3,7 @@
 
 U="$ROOT/upload"; mkdir -p "$U"; AC="$STUB_STATE/altool.calls"
 echo ipa > "$U/App.ipa"; echo key > "$U/AuthKey_ABC123.p8"
-KEY_ENV=(NOTARY_KEY_ID=ABC123 NOTARY_ISSUER=00000000-0000-4000-8000-000000000000 NOTARY_KEY_PATH="$U/AuthKey_ABC123.p8")
+KEY_ENV=(APPLE_API_KEY=ABC123 APPLE_API_ISSUER=00000000-0000-4000-8000-000000000000 APPLE_API_KEY_PATH="$U/AuthKey_ABC123.p8")
 
 rm -f "$AC"
 run env "${KEY_ENV[@]}" "$SH" "$SCRIPTS/upload-app-store.sh" "$U/App.ipa" --validate-only
@@ -25,8 +25,8 @@ check "failed validation: altool's errors shown, nothing uploaded"
 run env "${KEY_ENV[@]}" STUB_ALTOOL_FAIL=upload "$SH" "$SCRIPTS/upload-app-store.sh" "$U/App.ipa"
 [[ $RC == 1 && "$ERR" == *"stub upload error"* ]]
 check "failed upload: exit 1 with altool's errors"
-run env NOTARY_KEY_ID=ABC123 "$SH" "$SCRIPTS/upload-app-store.sh" "$U/App.ipa"
-[[ $RC == 1 && "$ERR" == *"missing configuration: NOTARY_ISSUER NOTARY_KEY_PATH"* ]]
+run env APPLE_API_KEY=ABC123 "$SH" "$SCRIPTS/upload-app-store.sh" "$U/App.ipa"
+[[ $RC == 1 && "$ERR" == *"missing configuration: APPLE_API_ISSUER APPLE_API_KEY_PATH"* ]]
 check "missing API key settings: all listed at once"
 echo x > "$U/App.dmg"
 run env "${KEY_ENV[@]}" "$SH" "$SCRIPTS/upload-app-store.sh" "$U/App.dmg"

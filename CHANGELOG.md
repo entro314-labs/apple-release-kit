@@ -9,7 +9,29 @@
 - `upload-app-store.sh`: validate and upload an .ipa/.pkg with altool, waiting for processing.
 - `build-app.sh --source` to name the workspace or project explicitly.
 
+### Changed
+- Credential variables use the names tauri-release-kit and Tauri's bundler use, so one set of
+  repository secrets serves both kits: `APPLE_API_KEY` (was NOTARY_KEY_ID), `APPLE_API_ISSUER`
+  (NOTARY_ISSUER), `APPLE_API_KEY_PATH` (NOTARY_KEY_PATH), `APPLE_API_KEY_BASE64`
+  (NOTARY_KEY_BASE64), `APPLE_ID` (NOTARY_APPLE_ID), `APPLE_PASSWORD` (NOTARY_PASSWORD),
+  `APPLE_TEAM_ID` (TEAM_ID), `APPLE_SIGNING_IDENTITY` (SIGN_IDENTITY), `APPLE_CERTIFICATE` /
+  `APPLE_CERTIFICATE_PASSWORD` (MACOS_CERT_P12 / MACOS_CERT_PASSWORD),
+  `APPLE_INSTALLER_SIGNING_IDENTITY` (INSTALLER_IDENTITY), `APPLE_PROVISIONING_PROFILES`
+  (MACOS_PROVISIONING_PROFILES). NOTARY_PROFILE, NOTARY_KEYCHAIN and NOTARY_TIMEOUT are unchanged.
+
 ### Fixed
+- release.sh passes its own preflight after release-kit has tagged, with a Sparkle key file, on a
+  first release and with an existing draft; a Sparkle key that does not match SPARKLE_PUBLIC_KEY is
+  refused before anything is signed for release.
+- `--env FILE` reaches every child script; `--only bump` no longer leaves a stale DMG behind.
+- doctor.sh orders 1.2.0 after 1.2.0-beta.1, stops flagging real names that contain "todo", fails on
+  appcast fetch errors other than 404, and expands $(AppIdentifierPrefix) in entitlements.
+- make-dmg.sh/make-pkg.sh keep the signatures of signed scripts in the app; make-pkg.sh requires a
+  Developer ID Installer signature.
+- Release-note links with & work in the update dialog.
+- CI: release.env values are no longer shadowed (UNIVERSAL=1 built arm64 only), the self-hosted
+  trust guard always runs and pins the checked-out SHA, an older tag no longer becomes Latest, and a
+  Sparkle-configured app is refused instead of silently shipping without an update.
 - Xcode exports no longer fail when a Homebrew GNU rsync comes first on PATH.
 - An App Store Connect API key without its issuer is reported instead of silently dropped.
 - Automatic iOS signing on a team without registered devices explains the two ways out.

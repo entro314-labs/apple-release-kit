@@ -39,7 +39,7 @@ Script interfaces: `CONTRACT.md`.
 ## Quick start
 
 ```bash
-cp release.env.example release.env          # fill in APP_NAME, TEAM_ID, SIGN_IDENTITY, NOTARY_PROFILE, …
+cp release.env.example release.env          # fill in APP_NAME, APPLE_TEAM_ID, APPLE_SIGNING_IDENTITY, NOTARY_PROFILE, …
 scripts/doctor.sh preflight --version 1.2.3 # fix everything it lists
 scripts/release.sh run 1.2.3 --dry-run      # builds, signs, notarizes for real; publishes nothing
 scripts/release.sh run 1.2.3                # the release; re-run the same command to resume
@@ -49,7 +49,7 @@ scripts/release.sh run 1.2.3                # the release; re-run the same comma
 
 ```bash
 src=$(scripts/prepare-ios.sh --stack capacitor --dir .)     # or expo / react-native / xcode
-TEAM_ID=TEAMID SCHEME=App scripts/build-app.sh --kind xcode --platform ios --source "$src" \
+APPLE_TEAM_ID=TEAMID SCHEME=App scripts/build-app.sh --kind xcode --platform ios --source "$src" \
   --out build/ios --version 1.2.3 --build 42                 # prints build/ios/App.ipa
 scripts/upload-app-store.sh build/ios/App.ipa --validate-only  # then without --validate-only
 ```

@@ -8,9 +8,9 @@
 #
 # Credential modes, first configured one wins. A mode counts as configured as soon as ANY of
 # its variables is set; a partially configured mode is a hard error, never a fall-through.
-#   1. App Store Connect API key: NOTARY_KEY_PATH + NOTARY_KEY_ID [+ NOTARY_ISSUER]
-#      NOTARY_ISSUER is required for team keys and must be omitted for individual keys.
-#   2. Apple ID: NOTARY_APPLE_ID + NOTARY_PASSWORD (app-specific password) + TEAM_ID.
+#   1. App Store Connect API key: APPLE_API_KEY_PATH + APPLE_API_KEY [+ APPLE_API_ISSUER]
+#      APPLE_API_ISSUER is required for team keys and must be omitted for individual keys.
+#   2. Apple ID: APPLE_ID + APPLE_PASSWORD (app-specific password) + APPLE_TEAM_ID.
 #      The password lands on notarytool's command line (visible in ps); prefer 1 or 3.
 #   3. Keychain profile: NOTARY_PROFILE (made with "notarytool store-credentials"), read from
 #      NOTARY_KEYCHAIN when set (CI temp keychain), else from the default keychain search list.
@@ -31,25 +31,25 @@ notary_auth_init() {
   NOTARY_AUTH=()
   NOTARY_AUTH_LABEL=""
 
-  if [[ -n "${NOTARY_KEY_PATH:-}${NOTARY_KEY_ID:-}${NOTARY_ISSUER:-}" ]]; then
-    [[ -n "${NOTARY_KEY_PATH:-}" ]] || missing+=(NOTARY_KEY_PATH)
-    [[ -n "${NOTARY_KEY_ID:-}" ]] || missing+=(NOTARY_KEY_ID)
+  if [[ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY:-}${APPLE_API_ISSUER:-}" ]]; then
+    [[ -n "${APPLE_API_KEY_PATH:-}" ]] || missing+=(APPLE_API_KEY_PATH)
+    [[ -n "${APPLE_API_KEY:-}" ]] || missing+=(APPLE_API_KEY)
     (( ${#missing[@]} == 0 )) || die "incomplete API key credentials, missing: ${missing[*]}"
-    [[ -f "$NOTARY_KEY_PATH" ]] || die "NOTARY_KEY_PATH does not exist: $NOTARY_KEY_PATH"
-    NOTARY_AUTH=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID")
-    if [[ -n "${NOTARY_ISSUER:-}" ]]; then
-      NOTARY_AUTH+=(--issuer "$NOTARY_ISSUER")
-      NOTARY_AUTH_LABEL="API key $NOTARY_KEY_ID (team key, issuer $NOTARY_ISSUER)"
+    [[ -f "$APPLE_API_KEY_PATH" ]] || die "APPLE_API_KEY_PATH does not exist: $APPLE_API_KEY_PATH"
+    NOTARY_AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY")
+    if [[ -n "${APPLE_API_ISSUER:-}" ]]; then
+      NOTARY_AUTH+=(--issuer "$APPLE_API_ISSUER")
+      NOTARY_AUTH_LABEL="API key $APPLE_API_KEY (team key, issuer $APPLE_API_ISSUER)"
     else
-      NOTARY_AUTH_LABEL="API key $NOTARY_KEY_ID (individual key, no issuer)"
+      NOTARY_AUTH_LABEL="API key $APPLE_API_KEY (individual key, no issuer)"
     fi
-  elif [[ -n "${NOTARY_APPLE_ID:-}${NOTARY_PASSWORD:-}" ]]; then
-    [[ -n "${NOTARY_APPLE_ID:-}" ]] || missing+=(NOTARY_APPLE_ID)
-    [[ -n "${NOTARY_PASSWORD:-}" ]] || missing+=(NOTARY_PASSWORD)
-    [[ -n "${TEAM_ID:-}" ]] || missing+=(TEAM_ID)
+  elif [[ -n "${APPLE_ID:-}${APPLE_PASSWORD:-}" ]]; then
+    [[ -n "${APPLE_ID:-}" ]] || missing+=(APPLE_ID)
+    [[ -n "${APPLE_PASSWORD:-}" ]] || missing+=(APPLE_PASSWORD)
+    [[ -n "${APPLE_TEAM_ID:-}" ]] || missing+=(APPLE_TEAM_ID)
     (( ${#missing[@]} == 0 )) || die "incomplete Apple ID credentials, missing: ${missing[*]}"
-    NOTARY_AUTH=(--apple-id "$NOTARY_APPLE_ID" --team-id "$TEAM_ID" --password "$NOTARY_PASSWORD")
-    NOTARY_AUTH_LABEL="Apple ID $NOTARY_APPLE_ID (team $TEAM_ID)"
+    NOTARY_AUTH=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD")
+    NOTARY_AUTH_LABEL="Apple ID $APPLE_ID (team $APPLE_TEAM_ID)"
   elif [[ -n "${NOTARY_PROFILE:-}" ]]; then
     NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
     NOTARY_AUTH_LABEL="keychain profile '$NOTARY_PROFILE'"
@@ -71,12 +71,12 @@ notary_auth_init() {
 _notary_hint() {
   cat >&2 <<'EOF'
 Configure ONE notarization credential mode (release.env or environment):
-  API key (preferred, CI):  NOTARY_KEY_PATH=/abs/AuthKey_KEYID.p8  NOTARY_KEY_ID=KEYID
-                            NOTARY_ISSUER=<issuer-uuid>   # team keys only; omit for individual keys
+  API key (preferred, CI):  APPLE_API_KEY_PATH=/abs/AuthKey_KEYID.p8  APPLE_API_KEY=KEYID
+                            APPLE_API_ISSUER=<issuer-uuid>   # team keys only; omit for individual keys
   Keychain profile (local): xcrun notarytool store-credentials PROFILE --apple-id you@example.com --team-id TEAMID
                             (omit --password to be prompted; store-credentials validates by default)
                             then NOTARY_PROFILE=PROFILE
-  Apple ID:                 NOTARY_APPLE_ID=you@example.com NOTARY_PASSWORD=<app-specific> TEAM_ID=TEAMID
+  Apple ID:                 APPLE_ID=you@example.com APPLE_PASSWORD=<app-specific> APPLE_TEAM_ID=TEAMID
 Check:                      xcrun notarytool history <auth flags>
 EOF
 }

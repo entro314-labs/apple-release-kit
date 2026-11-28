@@ -74,16 +74,16 @@ security find-certificate -a -c "Developer ID Application" -p | openssl x509 -no
 3. Store it as a secret:
 
 ```bash
-base64 -i DeveloperID.p12 | gh secret set MACOS_CERT_P12 --repo OWNER/REPO
-gh secret set MACOS_CERT_PASSWORD --repo OWNER/REPO     # prompts for the value
+base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE --repo OWNER/REPO
+gh secret set APPLE_CERTIFICATE_PASSWORD --repo OWNER/REPO     # prompts for the value
 ```
 
 - `security export -t identities -f pkcs12` exports **every** identity in the keychain and fails on non-exportable keys. Use Keychain Access or the OpenSSL path above to export exactly one identity.
-- Decode on the runner with `printf '%s' "$MACOS_CERT_P12" | base64 --decode > cert.p12`, `chmod 600`, and delete it at the end (`scripts/ci-keychain.sh setup` does this).
+- Decode on the runner with `printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > cert.p12`, `chmod 600`, and delete it at the end (`scripts/ci-keychain.sh setup` does this).
 
 ## CI keychain
 
-`scripts/ci-keychain.sh setup` / `cleanup` implements this (inputs `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, optional `MACOS_PROVISIONING_PROFILES`, notary variables; exports `CI_KEYCHAIN`, `SIGN_IDENTITY`, `NOTARY_KEY_PATH`). The steps and why each exists:
+`scripts/ci-keychain.sh setup` / `cleanup` implements this (inputs `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, optional `APPLE_PROVISIONING_PROFILES`, notary variables; exports `CI_KEYCHAIN`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY_PATH`). The steps and why each exists:
 
 ```bash
 KC="$RUNNER_TEMP/release.keychain-db"; KC_PASS=$(openssl rand -hex 32)
@@ -91,7 +91,7 @@ ORIG=$(security list-keychains -d user)                        # save the search
 security create-keychain -p "$KC_PASS" "$KC"
 security set-keychain-settings -lut 21600 "$KC"                # no auto-lock during a long build
 security unlock-keychain -p "$KC_PASS" "$KC"
-security import cert.p12 -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
+security import cert.p12 -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
 security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null   # no UI prompt for codesign
 eval "security list-keychains -d user -s \"$KC\" $ORIG"       # prepend; -s REPLACES the list, so keep the originals
 security find-identity -v -p codesigning "$KC"                 # require exactly one Developer ID Application identity
@@ -125,8 +125,8 @@ security delete-keychain "$KC"
 
 | Mode | release.env variables | notarytool flags | Best for |
 |---|---|---|---|
-| App Store Connect API key | `NOTARY_KEY_PATH`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` (team keys only) | `--key P8 --key-id ID [--issuer UUID]` | CI; no 2FA, no password |
-| Apple ID | `NOTARY_APPLE_ID`, `NOTARY_PASSWORD`, `TEAM_ID` | `--apple-id --password --team-id` | quick local use |
+| App Store Connect API key | `APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER` (team keys only) | `--key P8 --key-id ID [--issuer UUID]` | CI; no 2FA, no password |
+| Apple ID | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | `--apple-id --password --team-id` | quick local use |
 | Keychain profile | `NOTARY_PROFILE` [+ `NOTARY_KEYCHAIN`] | `--keychain-profile NAME [--keychain PATH]` | local machines |
 
 Validate whichever you use (there is no `whoami`; `history` has no `--limit`):
@@ -146,10 +146,10 @@ xcrun notarytool history --key AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-U
 - CI: store the .p8 base64-encoded and materialize it in the runner's temp dir:
 
 ```bash
-base64 -i AuthKey_KEYID.p8 | gh secret set NOTARY_KEY_BASE64 --repo OWNER/REPO
-# on the runner (scripts/ci-keychain.sh setup does this and exports NOTARY_KEY_PATH):
-printf '%s' "$NOTARY_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"; chmod 600 "$RUNNER_TEMP/AuthKey.p8"
-export NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+base64 -i AuthKey_KEYID.p8 | gh secret set APPLE_API_KEY_BASE64 --repo OWNER/REPO
+# on the runner (scripts/ci-keychain.sh setup does this and exports APPLE_API_KEY_PATH):
+printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"; chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
 # a key pasted as one line with literal \n sequences: printf '%s' "$SECRET" | sed 's/\\n/\n/g' > AuthKey.p8
 ```
 
@@ -195,9 +195,9 @@ Sparkle's EdDSA key and the Tauri updater key are separate from Apple code signi
 
 | Variable | Example |
 |---|---|
-| `TEAM_ID` | `TEAMID` |
-| `SIGN_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` or its SHA-1 |
-| `INSTALLER_IDENTITY` | `Developer ID Installer: Your Name (TEAMID)` |
+| `APPLE_TEAM_ID` | `TEAMID` |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` or its SHA-1 |
+| `APPLE_INSTALLER_SIGNING_IDENTITY` | `Developer ID Installer: Your Name (TEAMID)` |
 | `NOTARY_PROFILE` / `NOTARY_KEYCHAIN` | `release-notary` / `$RUNNER_TEMP/release.keychain-db` |
-| `NOTARY_KEY_PATH` / `NOTARY_KEY_ID` / `NOTARY_ISSUER` | `/abs/AuthKey_KEYID.p8` / `KEYID` / `ISSUER-UUID` |
-| `NOTARY_APPLE_ID` / `NOTARY_PASSWORD` | `you@example.com` / app-specific password |
+| `APPLE_API_KEY_PATH` / `APPLE_API_KEY` / `APPLE_API_ISSUER` | `/abs/AuthKey_KEYID.p8` / `KEYID` / `ISSUER-UUID` |
+| `APPLE_ID` / `APPLE_PASSWORD` | `you@example.com` / app-specific password |

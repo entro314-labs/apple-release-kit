@@ -48,8 +48,8 @@ echo "test-key" > "$D/sparkle.key"
 cat > "$REPO/release.env" <<EOF
 APP_NAME="Test App"
 BUNDLE_ID=com.example.app
-TEAM_ID=TEAMID
-SIGN_IDENTITY="Developer ID Application: Test Corp (TEAMID)"
+APPLE_TEAM_ID=TEAMID
+APPLE_SIGNING_IDENTITY="Developer ID Application: Test Corp (TEAMID)"
 GH_REPO=OWNER/REPO
 APPCAST_URL=$FEED
 APPCAST_FILE=appcast.xml

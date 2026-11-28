@@ -24,7 +24,7 @@ Rules:
 Every Mach-O in the bundle (app, helpers, dylibs, frameworks, XPC services, CLI tools in Resources) needs both:
 
 ```bash
-codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" PATH
+codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" PATH
 ```
 
 - `--timestamp` contacts Apple's timestamp server. "The timestamp service is not available" is transient: retry (sign.sh retries 3 times). Ad-hoc signatures (`--sign -`) never get a timestamp.
@@ -108,10 +108,10 @@ Sparkle ships `Autoupdate`, `Updater.app` and the `Downloader`/`Installer` XPC s
 ```bash
 FW="MyApp.app/Contents/Frameworks/Sparkle.framework"; V="$FW/Versions/B"
 for item in "$V/XPCServices/Downloader.xpc" "$V/XPCServices/Installer.xpc" "$V/Autoupdate" "$V/Updater.app"; do
-  [ -e "$item" ] && codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$item"
+  [ -e "$item" ] && codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$APPLE_SIGNING_IDENTITY" "$item"
 done
-codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$FW"
-codesign --force --options runtime --timestamp --entitlements MyApp.entitlements --sign "$SIGN_IDENTITY" MyApp.app
+codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$FW"
+codesign --force --options runtime --timestamp --entitlements MyApp.entitlements --sign "$APPLE_SIGNING_IDENTITY" MyApp.app
 ```
 
 `--preserve-metadata=entitlements` keeps the Downloader service's own sandbox entitlements. The final app re-seal needs `--entitlements` (or `--preserve-metadata=entitlements`), not a bare `--force`.

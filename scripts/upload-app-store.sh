@@ -8,8 +8,8 @@
 #   --no-wait         upload and return without waiting for processing
 #
 # Authentication: an App Store Connect team API key (altool needs the issuer, so individual keys
-# do not work here), from the environment or release.env: NOTARY_KEY_ID, NOTARY_ISSUER and
-# NOTARY_KEY_PATH (the AuthKey_<id>.p8 file). altool's output streams to stderr as it runs.
+# do not work here), from the environment or release.env: APPLE_API_KEY, APPLE_API_ISSUER and
+# APPLE_API_KEY_PATH (the AuthKey_<id>.p8 file). altool's output streams to stderr as it runs.
 # Uses Apple's altool only; the build number must be higher than every build already uploaded
 # for this version, or App Store Connect rejects the upload.
 # Exits non-zero when validation, the upload or processing fails.
@@ -37,10 +37,10 @@ case "$FILE" in
 esac
 
 load_env "${RELEASE_ENV:-release.env}"
-require_vars NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEY_PATH
-[[ -f "$NOTARY_KEY_PATH" ]] || die "NOTARY_KEY_PATH not found: $NOTARY_KEY_PATH"
+require_vars APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+[[ -f "$APPLE_API_KEY_PATH" ]] || die "APPLE_API_KEY_PATH not found: $APPLE_API_KEY_PATH"
 need_cmd xcrun
-AUTH=(--api-key "$NOTARY_KEY_ID" --api-issuer "$NOTARY_ISSUER" --p8-file-path "$NOTARY_KEY_PATH")
+AUTH=(--api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER" --p8-file-path "$APPLE_API_KEY_PATH")
 
 # altool_run DESC ARGS... — run altool with its output streamed to stderr (an upload that waits for
 # processing can take many minutes); fail on a non-zero exit.

@@ -33,7 +33,7 @@ Options:
   -h, --help     this help
 
 Credentials (see lib/notary-auth.sh), first configured mode wins:
-  NOTARY_KEY_PATH + NOTARY_KEY_ID [+ NOTARY_ISSUER]  |  NOTARY_APPLE_ID + NOTARY_PASSWORD + TEAM_ID
+  APPLE_API_KEY_PATH + APPLE_API_KEY [+ APPLE_API_ISSUER]  |  APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID
   |  NOTARY_PROFILE [+ NOTARY_KEYCHAIN].  NOTARY_TIMEOUT (e.g. 2h) bounds the wait.
 Configuration is read from ./release.env (or $RELEASE_ENV) when present. Prints ARTIFACT as the last line on stdout.
 An interrupted wait resumes with: xcrun notarytool wait "$(cat DIR/<name>.submission-id)" <auth flags>

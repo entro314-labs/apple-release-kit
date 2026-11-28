@@ -12,7 +12,7 @@
 #   build            build-app.sh --version VERSION --build N (version injected at build time)
 #   verify-app       signature, hardened runtime, timestamp, entitlements, Info.plist read-back
 #   notarize-app     notarize.sh APP (zip, submit, staple the .app)
-#   dmg              make-dmg.sh from the stapled app, signed with SIGN_IDENTITY
+#   dmg              make-dmg.sh from the stapled app, signed with APPLE_SIGNING_IDENTITY
 #   notarize-dmg     notarize.sh DMG (its own submission; staple the DMG)
 #   sparkle-sign     sign_update the exact bytes to publish; length + sha256 cross-checks
 #   github-release   draft release pinned with --target, upload, verify, publish (idempotent)
@@ -382,19 +382,19 @@ step_verify_app() {
     codesign --verify --deep --strict --verbose=2 "$app" >&2 || die "codesign --verify --deep --strict failed"
     # -dvv prints the Authority lines; capture, then match (never pipe into grep -q under pipefail).
     sig="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed: $sig"
-    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
-        contains "$sig" "Authority=$SIGN_IDENTITY" || die "not signed by '$SIGN_IDENTITY'"
+    if [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]]; then
+        contains "$sig" "Authority=$APPLE_SIGNING_IDENTITY" || die "not signed by '$APPLE_SIGNING_IDENTITY'"
     else
         contains "$sig" "Authority=Developer ID Application:" || die "not signed with a Developer ID Application certificate"
     fi
-    contains "$sig" "TeamIdentifier=$TEAM_ID" || die "TeamIdentifier is not $TEAM_ID"
+    contains "$sig" "TeamIdentifier=$APPLE_TEAM_ID" || die "TeamIdentifier is not $APPLE_TEAM_ID"
     contains "$sig" "(runtime)" || die "hardened runtime is not enabled (codesign --options runtime)"
     contains "$sig" "Timestamp=" || die "no secure timestamp (codesign --timestamp)"
     ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
     if contains "$ents" "com.apple.security.get-task-allow"; then
         die "com.apple.security.get-task-allow is set (debug entitlement); notarization rejects it"
     fi
-    ok "Developer ID ($TEAM_ID), hardened runtime, secure timestamp, no debug entitlement"
+    ok "Developer ID ($APPLE_TEAM_ID), hardened runtime, secure timestamp, no debug entitlement"
 
     [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || die "Sparkle.framework is not embedded"
     codesign --verify --strict "$app/Contents/Frameworks/Sparkle.framework" >&2 || die "Sparkle.framework signature is broken"
@@ -428,7 +428,7 @@ step_dmg() {
     local app dmg; var_req app build; app="$REPLY"
     dmg="$ART/$(asset_base).dmg"
     rm -f "$dmg"
-    local args=(--app "$app" --out "$dmg" --volname "${DMG_VOLNAME:-$APP_NAME}" --sign "$SIGN_IDENTITY")
+    local args=(--app "$app" --out "$dmg" --volname "${DMG_VOLNAME:-$APP_NAME}" --sign "$APPLE_SIGNING_IDENTITY")
     if (( SKIP_NOTARIZE )); then
         args+=(--allow-unstapled)
     else
@@ -776,7 +776,7 @@ main() {
     fi
     if [[ "$cmd" == run ]]; then
         # Checked on every run, not only in preflight: a resumed run skips preflight.
-        require_vars APP_NAME BUNDLE_ID TEAM_ID SIGN_IDENTITY GH_REPO APPCAST_URL APPCAST_FILE \
+        require_vars APP_NAME BUNDLE_ID APPLE_TEAM_ID APPLE_SIGNING_IDENTITY GH_REPO APPCAST_URL APPCAST_FILE \
                      SPARKLE_PUBLIC_KEY BUILD_KIND ARCHIVE_DIR
     else
         require_vars APP_NAME

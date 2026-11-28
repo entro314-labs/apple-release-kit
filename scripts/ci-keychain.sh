@@ -23,20 +23,20 @@ Usage: ci-keychain.sh setup [--no-notary]
        ci-keychain.sh cleanup
 
 setup inputs (environment):
-  MACOS_CERT_P12              required  base64 of the Developer ID .p12 (whitespace ignored)
-  MACOS_CERT_PASSWORD         required  the .p12 export password
-  SIGN_IDENTITY               optional  name or SHA-1 to require; when unset, exactly one
+  APPLE_CERTIFICATE              required  base64 of the Developer ID .p12 (whitespace ignored)
+  APPLE_CERTIFICATE_PASSWORD         required  the .p12 export password
+  APPLE_SIGNING_IDENTITY               optional  name or SHA-1 to require; when unset, exactly one
                                         "Developer ID Application" identity must be in the .p12
-  INSTALLER_IDENTITY          optional  "Developer ID Installer: ..." or SHA-1 to require
-  TEAM_ID                     optional  identity names must end in "(TEAM_ID)"; profiles must match
-  MACOS_PROVISIONING_PROFILES optional  one or more base64 .provisionprofile blobs, whitespace-separated
+  APPLE_INSTALLER_SIGNING_IDENTITY          optional  "Developer ID Installer: ..." or SHA-1 to require
+  APPLE_TEAM_ID                     optional  identity names must end in "(APPLE_TEAM_ID)"; profiles must match
+  APPLE_PROVISIONING_PROFILES optional  one or more base64 .provisionprofile blobs, whitespace-separated
   Notarization (one complete group unless --no-notary; a partially set group is always an error):
-    API key:  NOTARY_KEY_BASE64 (or NOTARY_KEY_PATH) + NOTARY_KEY_ID [+ NOTARY_ISSUER, team keys only]
-    Apple ID: NOTARY_APPLE_ID + NOTARY_PASSWORD + TEAM_ID
+    API key:  APPLE_API_KEY_BASE64 (or APPLE_API_KEY_PATH) + APPLE_API_KEY [+ APPLE_API_ISSUER, team keys only]
+    Apple ID: APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID
   CI_KEYCHAIN_DIR             optional  state dir (default: $RUNNER_TEMP/ci-keychain, else $TMPDIR/ci-keychain)
 
 setup outputs, appended to $GITHUB_ENV when set (otherwise printed as export lines on stderr):
-  CI_KEYCHAIN, SIGN_IDENTITY (SHA-1 of the selected identity), NOTARY_KEY_PATH (when written)
+  CI_KEYCHAIN, APPLE_SIGNING_IDENTITY (SHA-1 of the selected identity), APPLE_API_KEY_PATH (when written)
 
   --no-notary   do not require notarization credentials (signing-only jobs)
   -h, --help    show this help
@@ -75,37 +75,37 @@ emit_env() { # KEY VALUE
 # Collect-all validation of the configuration: one problem per line, empty when OK.
 config_problems() {
   local no_notary="$1" api_any=0 aid_any=0 v missing
-  [[ -n "${MACOS_CERT_P12:-}" ]] || echo "MACOS_CERT_P12 is not set (base64 of the Developer ID .p12)"
-  [[ -n "${MACOS_CERT_PASSWORD:-}" ]] || echo "MACOS_CERT_PASSWORD is not set"
-  if [[ -n "${TEAM_ID:-}" && ! "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
-    echo "TEAM_ID '$TEAM_ID' is not a 10-character team identifier"
+  [[ -n "${APPLE_CERTIFICATE:-}" ]] || echo "APPLE_CERTIFICATE is not set (base64 of the Developer ID .p12)"
+  [[ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]] || echo "APPLE_CERTIFICATE_PASSWORD is not set"
+  if [[ -n "${APPLE_TEAM_ID:-}" && ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "APPLE_TEAM_ID '$APPLE_TEAM_ID' is not a 10-character team identifier"
   fi
-  for v in NOTARY_KEY_BASE64 NOTARY_KEY_PATH NOTARY_KEY_ID NOTARY_ISSUER; do
+  for v in APPLE_API_KEY_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY APPLE_API_ISSUER; do
     [[ -n "${!v:-}" ]] && api_any=1
   done
-  for v in NOTARY_APPLE_ID NOTARY_PASSWORD; do [[ -n "${!v:-}" ]] && aid_any=1; done
+  for v in APPLE_ID APPLE_PASSWORD; do [[ -n "${!v:-}" ]] && aid_any=1; done
   if (( api_any )); then
     missing=""
-    [[ -n "${NOTARY_KEY_BASE64:-}${NOTARY_KEY_PATH:-}" ]] || missing+=" NOTARY_KEY_BASE64"
-    [[ -n "${NOTARY_KEY_ID:-}" ]] || missing+=" NOTARY_KEY_ID"
+    [[ -n "${APPLE_API_KEY_BASE64:-}${APPLE_API_KEY_PATH:-}" ]] || missing+=" APPLE_API_KEY_BASE64"
+    [[ -n "${APPLE_API_KEY:-}" ]] || missing+=" APPLE_API_KEY"
     [[ -z "$missing" ]] || echo "partial API key credentials, missing:$missing"
-    if [[ -n "${NOTARY_KEY_BASE64:-}" && -n "${NOTARY_KEY_PATH:-}" ]]; then
-      echo "set NOTARY_KEY_BASE64 or NOTARY_KEY_PATH, not both"
+    if [[ -n "${APPLE_API_KEY_BASE64:-}" && -n "${APPLE_API_KEY_PATH:-}" ]]; then
+      echo "set APPLE_API_KEY_BASE64 or APPLE_API_KEY_PATH, not both"
     fi
-    if [[ -n "${NOTARY_KEY_PATH:-}" && ! -f "${NOTARY_KEY_PATH:-}" ]]; then
-      echo "NOTARY_KEY_PATH '$NOTARY_KEY_PATH' does not exist"
+    if [[ -n "${APPLE_API_KEY_PATH:-}" && ! -f "${APPLE_API_KEY_PATH:-}" ]]; then
+      echo "APPLE_API_KEY_PATH '$APPLE_API_KEY_PATH' does not exist"
     fi
-    if [[ -n "${NOTARY_ISSUER:-}" && ! "$NOTARY_ISSUER" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
-      echo "NOTARY_ISSUER is not a UUID (it is the Issuer ID shown above the API key table)"
+    if [[ -n "${APPLE_API_ISSUER:-}" && ! "$APPLE_API_ISSUER" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+      echo "APPLE_API_ISSUER is not a UUID (it is the Issuer ID shown above the API key table)"
     fi
   fi
   if (( aid_any )); then
     missing=""
-    for v in NOTARY_APPLE_ID NOTARY_PASSWORD TEAM_ID; do [[ -n "${!v:-}" ]] || missing+=" $v"; done
+    for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do [[ -n "${!v:-}" ]] || missing+=" $v"; done
     [[ -z "$missing" ]] || echo "partial Apple ID credentials, missing:$missing"
   fi
   if [[ "$no_notary" == 0 && $api_any == 0 && $aid_any == 0 ]]; then
-    echo "no notarization credentials: set NOTARY_KEY_BASE64 + NOTARY_KEY_ID (+ NOTARY_ISSUER for team keys) or NOTARY_APPLE_ID + NOTARY_PASSWORD + TEAM_ID, or pass --no-notary"
+    echo "no notarization credentials: set APPLE_API_KEY_BASE64 + APPLE_API_KEY (+ APPLE_API_ISSUER for team keys) or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID, or pass --no-notary"
   fi
   return 0
 }
@@ -114,9 +114,9 @@ config_problems() {
 import_hint() {
   case "$1" in
     *passphrase*|*"MAC verification"*|*password*)
-      echo "wrong MACOS_CERT_PASSWORD, or a .p12 written by OpenSSL 3+ with ciphers this macOS cannot read (re-export with 'openssl pkcs12 -export -legacy')" ;;
+      echo "wrong APPLE_CERTIFICATE_PASSWORD, or a .p12 written by OpenSSL 3+ with ciphers this macOS cannot read (re-export with 'openssl pkcs12 -export -legacy')" ;;
     *"Unable to decode"*|*"Unknown format"*)
-      echo "MACOS_CERT_P12 is not base64 of a .p12: export the identity (certificate + private key) from Keychain Access > My Certificates as .p12" ;;
+      echo "APPLE_CERTIFICATE is not base64 of a .p12: export the identity (certificate + private key) from Keychain Access > My Certificates as .p12" ;;
     *) echo "see the security output above" ;;
   esac
 }
@@ -150,8 +150,8 @@ match_identity() {
 }
 
 check_team() { # IDENTITY_NAME
-  [[ -z "${TEAM_ID:-}" ]] && return 0
-  [[ "$1" == *"($TEAM_ID)" ]] || die "identity '$1' does not belong to TEAM_ID $TEAM_ID; use one team ID in the project, the secrets and the certificate"
+  [[ -z "${APPLE_TEAM_ID:-}" ]] && return 0
+  [[ "$1" == *"($APPLE_TEAM_ID)" ]] || die "identity '$1' does not belong to APPLE_TEAM_ID $APPLE_TEAM_ID; use one team ID in the project, the secrets and the certificate"
 }
 
 # Explain why an imported .p12 yields no valid identity.
@@ -160,10 +160,10 @@ explain_no_identity() {
   printf '%s\n' "$all" >&2
   case "$all" in
     *CSSMERR_TP_NOT_TRUSTED*) die "identity imported but not trusted: install Apple's Developer ID G2 intermediate certificate (apple.com/certificateauthority) on this runner" ;;
-    *EXPIRED*) die "the certificate in MACOS_CERT_P12 has expired: create a new Developer ID certificate and re-export" ;;
-    *REVOKED*) die "the certificate in MACOS_CERT_P12 was revoked" ;;
-    *"0 identities found"*) die "MACOS_CERT_P12 holds a certificate without its private key: export the identity from My Certificates" ;;
-    *) die "no valid signing identity in MACOS_CERT_P12 (output above)" ;;
+    *EXPIRED*) die "the certificate in APPLE_CERTIFICATE has expired: create a new Developer ID certificate and re-export" ;;
+    *REVOKED*) die "the certificate in APPLE_CERTIFICATE was revoked" ;;
+    *"0 identities found"*) die "APPLE_CERTIFICATE holds a certificate without its private key: export the identity from My Certificates" ;;
+    *) die "no valid signing identity in APPLE_CERTIFICATE (output above)" ;;
   esac
 }
 
@@ -180,7 +180,7 @@ check_expiry() { # SHA1
   if [[ -z "$pem" ]]; then warn "could not read the signing certificate back to check its expiry"; return 0; fi
   if ! printf '%s\n' "$pem" | openssl x509 -noout -checkend 2592000 >/dev/null 2>&1; then
     end="$(printf '%s\n' "$pem" | openssl x509 -noout -enddate 2>/dev/null || true)"
-    warn "signing certificate expires within 30 days (${end#notAfter=}): renew it and update MACOS_CERT_P12"
+    warn "signing certificate expires within 30 days (${end#notAfter=}): renew it and update APPLE_CERTIFICATE"
   fi
 }
 
@@ -189,9 +189,9 @@ install_profiles() {
   local signer blob i=0 f pl name uuid team expiry appid n k sha covered now dir dest
   signer="$(upper "$1")"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  for blob in $MACOS_PROVISIONING_PROFILES; do
+  for blob in $APPLE_PROVISIONING_PROFILES; do
     i=$((i + 1)); f="$STATE/profile-$i.provisionprofile"; pl="$STATE/profile-$i.plist"
-    printf '%s' "$blob" | base64 --decode >"$f" 2>/dev/null || die "profile #$i in MACOS_PROVISIONING_PROFILES is not valid base64"
+    printf '%s' "$blob" | base64 --decode >"$f" 2>/dev/null || die "profile #$i in APPLE_PROVISIONING_PROFILES is not valid base64"
     security cms -D -i "$f" >"$pl" 2>/dev/null || die "profile #$i is not a signed provisioning profile"
     name="$(plist_get "$pl" Name)"; uuid="$(plist_get "$pl" UUID)"
     team="$(plist_get "$pl" TeamIdentifier:0)"
@@ -199,7 +199,7 @@ install_profiles() {
     expiry="$(plutil -extract ExpirationDate raw -o - "$pl" 2>/dev/null || true)"
     [[ -n "$uuid" && -n "$name" ]] || die "profile #$i has no UUID or Name"
     [[ -n "$expiry" && "$expiry" > "$now" ]] || die "profile '$name' expired ($expiry): regenerate it in the developer portal"
-    if [[ -n "${TEAM_ID:-}" && "$team" != "$TEAM_ID" ]]; then die "profile '$name' belongs to team $team, not $TEAM_ID"; fi
+    if [[ -n "${APPLE_TEAM_ID:-}" && "$team" != "$APPLE_TEAM_ID" ]]; then die "profile '$name' belongs to team $team, not $APPLE_TEAM_ID"; fi
     # The profile must list the certificate that signs the app. Otherwise the app signs, notarizes
     # and passes Gatekeeper, then is SIGKILLed at launch (exit 137) for its restricted entitlements.
     n="$(plutil -extract DeveloperCertificates raw -o - "$pl" 2>/dev/null || echo 0)"
@@ -261,19 +261,19 @@ do_setup() {
   # From here on any failure undoes the partial setup; the workflow's cleanup step then finds nothing.
   trap 'rc=$?; if (( rc != 0 )); then warn "setup failed; removing the partial keychain"; do_cleanup || true; fi' EXIT
 
-  printf '%s' "$MACOS_CERT_P12" | tr -d ' \t\r\n' | base64 --decode >"$STATE/identity.p12" 2>/dev/null \
-    || die "MACOS_CERT_P12 is not valid base64"
-  [[ -s "$STATE/identity.p12" ]] || die "MACOS_CERT_P12 decodes to an empty file"
+  printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \t\r\n' | base64 --decode >"$STATE/identity.p12" 2>/dev/null \
+    || die "APPLE_CERTIFICATE is not valid base64"
+  [[ -s "$STATE/identity.p12" ]] || die "APPLE_CERTIFICATE decodes to an empty file"
 
   pw="$(openssl rand -hex 24)"
   security create-keychain -p "$pw" "$KC"
   # -l lock on sleep, -u lock after the timeout; 6 h outlasts any release job.
   security set-keychain-settings -lut 21600 "$KC"
   security unlock-keychain -p "$pw" "$KC"
-  if ! out="$(security import "$STATE/identity.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -f pkcs12 \
+  if ! out="$(security import "$STATE/identity.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 \
         -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/pkgbuild 2>&1)"; then
     printf '%s\n' "$out" >&2
-    die "importing MACOS_CERT_P12 failed: $(import_hint "$out")"
+    die "importing APPLE_CERTIFICATE failed: $(import_hint "$out")"
   fi
   rm -f "$STATE/identity.p12"
   # Without the partition list codesign waits on an invisible UI prompt or fails with
@@ -287,37 +287,37 @@ do_setup() {
 
   ids="$(valid_identities)"
   [[ -n "$ids" ]] || explain_no_identity
-  if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-    sel="$(match_identity "$SIGN_IDENTITY" "$ids")"
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    sel="$(match_identity "$APPLE_SIGNING_IDENTITY" "$ids")"
   else
     sel="$(printf '%s\n' "$ids" | awk -F'\t' '$2 ~ /^Developer ID Application: /')"
     n="$(printf '%s' "$sel" | awk 'NF {c++} END {print c+0}')"
-    (( n == 1 )) || die "expected exactly one 'Developer ID Application' identity in the .p12, found $n; set SIGN_IDENTITY (name or SHA-1):"$'\n'"$ids"
+    (( n == 1 )) || die "expected exactly one 'Developer ID Application' identity in the .p12, found $n; set APPLE_SIGNING_IDENTITY (name or SHA-1):"$'\n'"$ids"
   fi
   sha="${sel%%$'\t'*}"; name="${sel#*$'\t'}"
   check_team "$name"
   ok "signing identity: $name ($sha)"
   check_expiry "$sha"
-  if [[ -n "${INSTALLER_IDENTITY:-}" ]]; then
-    sel="$(match_identity "$INSTALLER_IDENTITY" "$ids")"
+  if [[ -n "${APPLE_INSTALLER_SIGNING_IDENTITY:-}" ]]; then
+    sel="$(match_identity "$APPLE_INSTALLER_SIGNING_IDENTITY" "$ids")"
     check_team "${sel#*$'\t'}"
     ok "installer identity: ${sel#*$'\t'}"
   fi
 
-  if [[ -n "${MACOS_PROVISIONING_PROFILES:-}" ]]; then install_profiles "$sha"; fi
+  if [[ -n "${APPLE_PROVISIONING_PROFILES:-}" ]]; then install_profiles "$sha"; fi
 
-  if [[ -n "${NOTARY_KEY_BASE64:-}" ]]; then
-    key_path="$STATE/AuthKey_${NOTARY_KEY_ID}.p8"
-    printf '%s' "$NOTARY_KEY_BASE64" | tr -d ' \t\r\n' | base64 --decode >"$key_path" 2>/dev/null \
-      || die "NOTARY_KEY_BASE64 is not valid base64"
+  if [[ -n "${APPLE_API_KEY_BASE64:-}" ]]; then
+    key_path="$STATE/AuthKey_${APPLE_API_KEY}.p8"
+    printf '%s' "$APPLE_API_KEY_BASE64" | tr -d ' \t\r\n' | base64 --decode >"$key_path" 2>/dev/null \
+      || die "APPLE_API_KEY_BASE64 is not valid base64"
     contains "$(head -n 1 "$key_path")" "BEGIN PRIVATE KEY" \
-      || die "NOTARY_KEY_BASE64 does not decode to an App Store Connect .p8 key"
-    emit_env NOTARY_KEY_PATH "$key_path"
-    [[ -n "${NOTARY_ISSUER:-}" ]] || warn "NOTARY_ISSUER unset: the API key is used as an individual key"
+      || die "APPLE_API_KEY_BASE64 does not decode to an App Store Connect .p8 key"
+    emit_env APPLE_API_KEY_PATH "$key_path"
+    [[ -n "${APPLE_API_ISSUER:-}" ]] || warn "APPLE_API_ISSUER unset: the API key is used as an individual key"
   fi
 
   emit_env CI_KEYCHAIN "$KC"
-  emit_env SIGN_IDENTITY "$sha"
+  emit_env APPLE_SIGNING_IDENTITY "$sha"
   trap - EXIT
   printf '%s\n' "$KC"
 }

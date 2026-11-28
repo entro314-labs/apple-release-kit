@@ -22,7 +22,7 @@ Every item gets --options runtime --timestamp (ad-hoc: neither; see below). Nest
 
 Options:
   --app PATH            .app bundle or bare Mach-O to sign (required)
-  --identity ID         "Developer ID Application: Name (TEAMID)" or its SHA-1 (default: $SIGN_IDENTITY).
+  --identity ID         "Developer ID Application: Name (TEAMID)" or its SHA-1 (default: $APPLE_SIGNING_IDENTITY).
                         Pass "-" explicitly for an ad-hoc signature (local testing only, not notarizable).
   --entitlements FILE   entitlements for the outer app / the bare binary (default: $ENTITLEMENTS)
   --keychain KC         keychain holding the identity (CI temp keychain)
@@ -38,7 +38,7 @@ EOF
 }
 
 load_env "${RELEASE_ENV:-release.env}"
-APP="" IDENTITY="${SIGN_IDENTITY:-}" ENT="${ENTITLEMENTS:-}" KC="" IDENTIFIER=""
+APP="" IDENTITY="${APPLE_SIGNING_IDENTITY:-}" ENT="${ENTITLEMENTS:-}" KC="" IDENTIFIER=""
 while (( $# )); do
   case "$1" in
     --app|--identity|--entitlements|--keychain|--identifier)
@@ -58,7 +58,7 @@ done
 [[ -n "$APP" ]] || { usage >&2; die "--app is required"; }
 APP="${APP%/}"
 [[ -e "$APP" ]] || die "not found: $APP"
-[[ -n "$IDENTITY" ]] || die "no signing identity: pass --identity or set SIGN_IDENTITY (\"-\" for ad-hoc)"
+[[ -n "$IDENTITY" ]] || die "no signing identity: pass --identity or set APPLE_SIGNING_IDENTITY (\"-\" for ad-hoc)"
 need_cmd codesign security plutil file xattr
 [[ -z "$ENT" ]] || { [[ -f "$ENT" ]] || die "entitlements file not found: $ENT"; plutil -lint "$ENT" >&2 || die "invalid plist: $ENT"; }
 [[ -z "$KC" || -f "$KC" ]] || die "keychain not found: $KC"

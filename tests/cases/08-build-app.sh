@@ -9,11 +9,11 @@ export STUB_APP="$FX/xcode/TestApp.app"
 mkdir -p "$FX/xcode"; mk_app "$STUB_APP"; adhoc_sign "$STUB_APP"
 XA="$STUB_STATE/xcodebuild.archive.args"; XE="$STUB_STATE/xcodebuild.export.args"
 DEVID="Developer ID Application: Test Corp (TEAMID)"
-XC_ENV=(APP_NAME=TestApp BUNDLE_ID=com.example.app TEAM_ID=TEAMID SCHEME=TestApp PROJECT="$D/Fake.xcodeproj" FAKE_DEVID=1)
+XC_ENV=(APP_NAME=TestApp BUNDLE_ID=com.example.app APPLE_TEAM_ID=TEAMID SCHEME=TestApp PROJECT="$D/Fake.xcodeproj" FAKE_DEVID=1)
 
-# Manual signing: SIGN_IDENTITY set.
+# Manual signing: APPLE_SIGNING_IDENTITY set.
 rm -f "$XA" "$XE"
-run env "${XC_ENV[@]}" SIGN_IDENTITY="$DEVID" \
+run env "${XC_ENV[@]}" APPLE_SIGNING_IDENTITY="$DEVID" \
   EXPORT_PROVISIONING_PROFILES="com.example.app=Main Profile;com.example.app.helper=Helper Profile" \
   "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/manual" --version 1.2.3 --build 45 --universal
 O="$D/manual/xcode/ExportOptions.plist"
@@ -45,10 +45,10 @@ check "manual: EXPORT_PROVISIONING_PROFILES lands in provisioningProfiles (names
 [[ "$(plist_value "$D/manual/TestApp.app/Contents/Info.plist" CFBundleShortVersionString)" == 1.2.3 && \
   "$(plist_value "$D/manual/TestApp.app/Contents/Info.plist" CFBundleVersion)" == 45 ]]
 check "manual: versions read back from the exported app"
-# Automatic signing: SIGN_IDENTITY unset; a team API key is passed for unattended provisioning.
+# Automatic signing: APPLE_SIGNING_IDENTITY unset; a team API key is passed for unattended provisioning.
 rm -f "$XA" "$XE"
 run env "${XC_ENV[@]}" EXPORT_PROVISIONING_PROFILES="com.example.app=Main Profile" \
-  NOTARY_KEY_PATH="$D/AuthKey_ABC123.p8" NOTARY_KEY_ID=ABC123 NOTARY_ISSUER=00000000-0000-4000-8000-000000000000 \
+  APPLE_API_KEY_PATH="$D/AuthKey_ABC123.p8" APPLE_API_KEY=ABC123 APPLE_API_ISSUER=00000000-0000-4000-8000-000000000000 \
   "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/auto" --version 1.2.3 --build 45
 O="$D/auto/xcode/ExportOptions.plist"
 [[ $RC == 0 ]]
@@ -65,16 +65,16 @@ check "automatic: no manual signing settings"
   -z "$(plist_value "$O" provisioningProfiles)" ]]
 check "automatic: ExportOptions automatic, no certificate, no profile mapping"
 rm -f "$XA"
-run env "${XC_ENV[@]}" SIGN_IDENTITY=- "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/adhoc"
+run env "${XC_ENV[@]}" APPLE_SIGNING_IDENTITY=- "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/adhoc"
 [[ $RC == 1 && "$ERR" == *"cannot produce a developer-id export"* && ! -e "$XA" ]]
-check "SIGN_IDENTITY=- : refused before archiving"
-run env "${XC_ENV[@]}" SIGN_IDENTITY="$DEVID" EXPORT_PROVISIONING_PROFILES="com.example.app" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/badmap"
+check "APPLE_SIGNING_IDENTITY=- : refused before archiving"
+run env "${XC_ENV[@]}" APPLE_SIGNING_IDENTITY="$DEVID" EXPORT_PROVISIONING_PROFILES="com.example.app" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/badmap"
 [[ $RC == 1 && "$ERR" == *"expected bundleid=profile"* ]]
 check "EXPORT_PROVISIONING_PROFILES entry without '=': refused"
-run env "${XC_ENV[@]}" SIGN_IDENTITY="$DEVID" STUB_LITERAL=1 "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/literal" --version 1.2.3 --build 45
+run env "${XC_ENV[@]}" APPLE_SIGNING_IDENTITY="$DEVID" STUB_LITERAL=1 "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/literal" --version 1.2.3 --build 45
 [[ $RC == 1 && "$ERR" == *"built CFBundleShortVersionString is"* ]]
 check "Info.plist with literal versions: mismatch detected"
-run env "${XC_ENV[@]}" SIGN_IDENTITY="$DEVID" FAKE_DEVID=0 "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/notdevid"
+run env "${XC_ENV[@]}" APPLE_SIGNING_IDENTITY="$DEVID" FAKE_DEVID=0 "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/notdevid"
 [[ $RC == 1 && "$ERR" == *"not signed by a Developer ID Application certificate"* ]]
 check "export not signed by Developer ID: refused"
 run env "${XC_ENV[@]}" WORKSPACE="$D/Fake.xcodeproj" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --out "$D/both"
@@ -87,9 +87,9 @@ check "four-part --version: refused"
 export STUB_IOS_APP="$FX/xcode-ios/MobileApp.app"
 mkdir -p "$FX/xcode-ios"; mk_ios_app "$STUB_IOS_APP"
 XP="$STUB_STATE/xcodebuild.export.path"
-IOS_ENV=(APP_NAME=MobileApp BUNDLE_ID=com.example.app TEAM_ID=TEAMID SCHEME=App PROJECT="$D/Fake.xcodeproj" FAKE_DIST=1)
+IOS_ENV=(APP_NAME=MobileApp BUNDLE_ID=com.example.app APPLE_TEAM_ID=TEAMID SCHEME=App PROJECT="$D/Fake.xcodeproj" FAKE_DIST=1)
 rm -f "$XA" "$XE" "$XP"
-run env "${IOS_ENV[@]}" SIGN_IDENTITY="$DEVID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios" --version 2.3.4 --build 77
+run env "${IOS_ENV[@]}" APPLE_SIGNING_IDENTITY="$DEVID" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios" --version 2.3.4 --build 77
 O="$D/ios/xcode/ExportOptions.plist"
 [[ $RC == 0 && "$(last_line "$OUT")" == "$D/ios/MobileApp.ipa" && -f "$D/ios/MobileApp.ipa" ]]
 check "ios automatic: exit 0, .ipa path printed last"
@@ -103,7 +103,7 @@ check "ios automatic: -allowProvisioningUpdates on archive and export"
 [[ "$(plist_value "$O" method)" == app-store-connect && "$(plist_value "$O" signingStyle)" == automatic && \
   "$(plist_value "$O" teamID)" == TEAMID && -z "$(plist_value "$O" signingCertificate)" && \
   "$(plist_value "$O" manageAppVersionAndBuildNumber)" == false ]]
-check "ios automatic: ExportOptions app-store-connect, automatic, team, build number left alone, SIGN_IDENTITY ignored"
+check "ios automatic: ExportOptions app-store-connect, automatic, team, build number left alone, APPLE_SIGNING_IDENTITY ignored"
 [[ "$(cat "$XP")" == /usr/bin ]]
 check "ios: export runs with /usr/bin first on PATH (Homebrew rsync breaks the IPA step)"
 mkdir -p "$D/ios-x" && ditto -x -k "$D/ios/MobileApp.ipa" "$D/ios-x" && \
@@ -141,7 +141,7 @@ rm -f "$XA"
 run env "${IOS_ENV[@]}" WORKSPACE="$D/none.xcworkspace" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --source "$D/Fake.xcodeproj" --out "$D/ios-src"
 [[ $RC == 0 ]] && has_arg "$XA" -project && has_arg "$XA" "$D/Fake.xcodeproj" && ! has_arg "$XA" -workspace
 check "--source overrides WORKSPACE/PROJECT from the environment"
-run env "${IOS_ENV[@]}" NOTARY_KEY_ID=ABC123 NOTARY_KEY_PATH="$D/AuthKey_ABC123.p8" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-halfkey"
+run env "${IOS_ENV[@]}" APPLE_API_KEY=ABC123 APPLE_API_KEY_PATH="$D/AuthKey_ABC123.p8" "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-halfkey"
 [[ $RC == 0 && "$ERR" == *"API key not passed to xcodebuild"* ]] && ! has_arg "$XA" -authenticationKeyID
 check "an API key without issuer: not passed, and said so"
 run env "${IOS_ENV[@]}" APP_NAME=Other "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-name"

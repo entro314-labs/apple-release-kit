@@ -117,19 +117,19 @@ Secrets (Settings ▸ Secrets and variables ▸ Actions, or environment-scoped o
 
 | Secret | Required | Content |
 |---|---|---|
-| `MACOS_CERT_P12` | yes | base64, one line, of the Developer ID Application .p12 (certificate + private key) |
-| `MACOS_CERT_PASSWORD` | yes | the .p12 export password |
-| `NOTARY_KEY_BASE64` + `NOTARY_KEY_ID` | one notary group | base64 of `AuthKey_KEYID.p8`; its Key ID |
-| `NOTARY_ISSUER` | team API keys only | Issuer ID (UUID above the key table). Leave unset for an individual key. |
-| `NOTARY_APPLE_ID` + `NOTARY_PASSWORD` | other notary group | Apple ID and app-specific password (team from `TEAM_ID`) |
-| `MACOS_PROVISIONING_PROFILES` | no | base64 of each .provisionprofile, separated by newlines |
+| `APPLE_CERTIFICATE` | yes | base64, one line, of the Developer ID Application .p12 (certificate + private key) |
+| `APPLE_CERTIFICATE_PASSWORD` | yes | the .p12 export password |
+| `APPLE_API_KEY_BASE64` + `APPLE_API_KEY` | one notary group | base64 of `AuthKey_KEYID.p8`; its Key ID |
+| `APPLE_API_ISSUER` | team API keys only | Issuer ID (UUID above the key table). Leave unset for an individual key. |
+| `APPLE_ID` + `APPLE_PASSWORD` | other notary group | Apple ID and app-specific password (team from `APPLE_TEAM_ID`) |
+| `APPLE_PROVISIONING_PROFILES` | no | base64 of each .provisionprofile, separated by newlines |
 | `TAP_TOKEN` | with `TAP_REPO` | fine-grained token on the tap repository: Contents read/write, Actions read |
 
-Variables (Settings ▸ Variables, or `release.env` for `TEAM_ID`):
+Variables (Settings ▸ Variables, or `release.env` for `APPLE_TEAM_ID`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TEAM_ID` | from `release.env` | Apple team ID. Use the same one in the project, the certificate and the secrets. |
+| `APPLE_TEAM_ID` | from `release.env` | Apple team ID. Use the same one in the project, the certificate and the secrets. |
 | `XCODE_PATH` | runner default | e.g. `/Applications/Xcode_26.1.app`; exported as `DEVELOPER_DIR` |
 | `XCODE_MIN_MAJOR` | unset | fail early when the selected Xcode is older (e.g. `26`) |
 | `MACOS_RUNNER` | `macos-26` | hosted runner label |
@@ -142,20 +142,20 @@ Variables (Settings ▸ Variables, or `release.env` for `TEAM_ID`):
 Rules:
 
 - `GITHUB_TOKEN` is provided automatically. Do not create it.
-- At least one notarization group must be complete. A partly set group (for example `NOTARY_KEY_ID` without
-  `NOTARY_KEY_BASE64`) is an error even when the other group is complete: `ci-keychain.sh setup` and the
+- At least one notarization group must be complete. A partly set group (for example `APPLE_API_KEY` without
+  `APPLE_API_KEY_BASE64`) is an error even when the other group is complete: `ci-keychain.sh setup` and the
   preflight both exit 1. If both groups are complete, the API key is used and the preflight checks both.
 - The API key needs the Developer role. The .p8 downloads only once. For an Apple ID, use an app-specific
   password (appleid.apple.com ▸ Sign-In and Security), never the account password.
 - `GITHUB_TOKEN` cannot trigger workflows in another repository: the tap dispatch needs `TAP_TOKEN`.
 
 ```bash
-base64 -i AuthKey_KEYID.p8 | tr -d '\n' | gh secret set NOTARY_KEY_BASE64 --env release
-printf %s 'KEYID'        | gh secret set NOTARY_KEY_ID --env release
-printf %s 'ISSUER-UUID'  | gh secret set NOTARY_ISSUER --env release   # team keys only
-gh variable set TEAM_ID --body TEAMID
+base64 -i AuthKey_KEYID.p8 | tr -d '\n' | gh secret set APPLE_API_KEY_BASE64 --env release
+printf %s 'KEYID'        | gh secret set APPLE_API_KEY --env release
+printf %s 'ISSUER-UUID'  | gh secret set APPLE_API_ISSUER --env release   # team keys only
+gh variable set APPLE_TEAM_ID --body TEAMID
 { base64 -i App.provisionprofile; echo; base64 -i Extension.provisionprofile; } | tr -d '\r' \
-  | gh secret set MACOS_PROVISIONING_PROFILES --env release
+  | gh secret set APPLE_PROVISIONING_PROFILES --env release
 gh secret list --env release; gh variable list
 ```
 
@@ -165,7 +165,7 @@ Export the Developer ID Application identity: certificate and private key. Not "
 not "Mac App Distribution". How to create it: `01-certificates-and-credentials.md`.
 
 1. Keychain Access ▸ login ▸ My Certificates ▸ expand "Developer ID Application: Name (TEAMID)" so that
-   the private key shows ▸ right-click the certificate ▸ Export ▸ .p12 ▸ set a password (`MACOS_CERT_PASSWORD`).
+   the private key shows ▸ right-click the certificate ▸ Export ▸ .p12 ▸ set a password (`APPLE_CERTIFICATE_PASSWORD`).
    `security export -k login.keychain-db -t identities -f pkcs12 -P PASS -o all.p12` also works, but only for
    exportable keys, and it exports every identity in the keychain.
 2. Repackaging with OpenSSL 3 or later: add `-legacy`. Older macOS `security import` cannot read the default
@@ -183,8 +183,8 @@ not "Mac App Distribution". How to create it: `01-certificates-and-credentials.m
    ```
 4. Upload it and delete the local copy:
    ```bash
-   base64 -i DeveloperID.p12 | tr -d '\n' | gh secret set MACOS_CERT_P12 --env release
-   gh secret set MACOS_CERT_PASSWORD --env release        # prompts; keeps it out of shell history
+   base64 -i DeveloperID.p12 | tr -d '\n' | gh secret set APPLE_CERTIFICATE --env release
+   gh secret set APPLE_CERTIFICATE_PASSWORD --env release        # prompts; keeps it out of shell history
    rm -P DeveloperID.p12
    ```
 5. Never commit `*.p12`, `*.p8` or keychains. Rotate a leaked password or key at once: revoke the key in
@@ -196,7 +196,7 @@ not "Mac App Distribution". How to create it: `01-certificates-and-credentials.m
 `scripts/ci-keychain.sh setup` (then `cleanup` in an `always()` step) does the following, in this order:
 
 1. Validates every input first and reports all problems at once: .p12 and password present; notary groups
-   complete or absent; issuer is a UUID; `TEAM_ID` well-formed.
+   complete or absent; issuer is a UUID; `APPLE_TEAM_ID` well-formed.
 2. Saves the current user search list to `original-search-list` in its state directory (`$CI_KEYCHAIN_DIR`,
    else `$RUNNER_TEMP/ci-keychain`, else `$TMPDIR/ci-keychain`). Entries whose file no longer exists (left
    over from a crashed job) are dropped with a warning. If any later step fails, setup runs cleanup itself.
@@ -209,10 +209,10 @@ not "Mac App Distribution". How to create it: `01-certificates-and-credentials.m
    `security` exits 0 even when it could not save the list.
 7. Lists valid identities with `security find-identity -v KC`. Do not pass `-p codesigning`: it hides
    Developer ID Installer identities. Then it picks the one Developer ID Application identity (or checks
-   `SIGN_IDENTITY`), checks that its name ends in `(TEAM_ID)`, warns 30 days before expiry, and exports
-   `SIGN_IDENTITY` as the SHA-1. A name matches both an old and a renewed certificate, and codesign then
+   `APPLE_SIGNING_IDENTITY`), checks that its name ends in `(APPLE_TEAM_ID)`, warns 30 days before expiry, and exports
+   `APPLE_SIGNING_IDENTITY` as the SHA-1. A name matches both an old and a renewed certificate, and codesign then
    fails with "ambiguous".
-8. Installs the profiles (`5`) and writes the .p8 (mode 600), exporting `NOTARY_KEY_PATH`.
+8. Installs the profiles (`5`) and writes the .p8 (mode 600), exporting `APPLE_API_KEY_PATH`.
 
 Rules:
 
@@ -253,17 +253,17 @@ notifications, associated domains, keychain access groups, network extensions, S
 target with such entitlements (the app and every extension) has its own App ID and its own Developer ID
 profile.
 
-- Put them in `MACOS_PROVISIONING_PROFILES` (base64 blobs separated by newlines). `ci-keychain.sh setup`
+- Put them in `APPLE_PROVISIONING_PROFILES` (base64 blobs separated by newlines). `ci-keychain.sh setup`
   decodes each with `security cms -D` and fails if the profile is expired, belongs to another team, or does
   not list the signing certificate. It installs each as `UUID.provisionprofile` in both
   `~/Library/MobileDevice/Provisioning Profiles` and `~/Library/Developer/Xcode/UserData/Provisioning Profiles`
   (Xcode 16 and later), and logs the application identifier → name mapping.
-- On CI, `SIGN_IDENTITY` is always set: `ci-keychain.sh setup` exports the selected identity's SHA-1.
+- On CI, `APPLE_SIGNING_IDENTITY` is always set: `ci-keychain.sh setup` exports the selected identity's SHA-1.
   `scripts/build-app.sh` then signs manually:
-  - Archive: passes `CODE_SIGN_STYLE=Manual` and `CODE_SIGN_IDENTITY=$SIGN_IDENTITY` (with
-    `DEVELOPMENT_TEAM=$TEAM_ID`). The project's Release configuration may keep automatic signing, and the
+  - Archive: passes `CODE_SIGN_STYLE=Manual` and `CODE_SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY` (with
+    `DEVELOPMENT_TEAM=$APPLE_TEAM_ID`). The project's Release configuration may keep automatic signing, and the
     runner needs no Apple Development certificate. Command-line settings apply to every target.
-  - Export: ExportOptions gets `signingStyle` `manual` and `signingCertificate` = `SIGN_IDENTITY`.
+  - Export: ExportOptions gets `signingStyle` `manual` and `signingCertificate` = `APPLE_SIGNING_IDENTITY`.
     `EXPORT_PROVISIONING_PROFILES` fills `provisioningProfiles`, one `bundle ID=profile name` pair (or UUID)
     per target, pairs separated by `;`. Set it in `release.env`, which `build-app.sh` reads on CI too:
     ```bash
@@ -271,8 +271,8 @@ profile.
     ```
     The key is the bundle ID without the `TEAMID.` prefix that setup logs. The value is split at `;` and at
     the first `=` of each pair, without trimming: no spaces around `;` or `=`.
-  - With `SIGN_IDENTITY` unset (local automatic signing), `EXPORT_PROVISIONING_PROFILES` is ignored.
-- A target that needs a profile needs all three: the profile installed (`MACOS_PROVISIONING_PROFILES`),
+  - With `APPLE_SIGNING_IDENTITY` unset (local automatic signing), `EXPORT_PROVISIONING_PROFILES` is ignored.
+- A target that needs a profile needs all three: the profile installed (`APPLE_PROVISIONING_PROFILES`),
   `PROVISIONING_PROFILE_SPECIFIER` on that target in the project's Release configuration (the archive step
   gets no profile from the command line, where one value would apply to every target), and its mapping in
   `EXPORT_PROVISIONING_PROFILES`.
@@ -304,7 +304,7 @@ Triggers: a `v*` tag push, or `workflow_dispatch` with an existing tag. The work
 | 3 | Checkout `refs/tags/TAG` | `persist-credentials: false`, `clean: true` |
 | 4 | CHANGELOG gate | First real check: needs a `## [X.Y.Z]` / `## X.Y.Z` / `## vX.Y.Z` section, not empty, no TODO/TBD. That section becomes the release notes. |
 | 5 | Release state | none → create; draft → reuse; published → only with `replace_assets: true`; immutable → stop |
-| 6 | Load `release.env`, select Xcode | The `TEAM_ID` variable wins over `release.env`; the result goes to `$GITHUB_ENV` once. Fails when Xcode is older than `XCODE_MIN_MAJOR`. |
+| 6 | Load `release.env`, select Xcode | The `APPLE_TEAM_ID` variable wins over `release.env`; the result goes to `$GITHUB_ENV` once. Fails when Xcode is older than `XCODE_MIN_MAJOR`. |
 | 7 | `ci-keychain.sh setup` → `doctor.sh preflight --skip git,gh` | Identity, notary credentials and toolchain checked before the long build. The tag already exists, so the git/gh "tag free" checks are skipped explicitly. |
 | 8 | `build-app.sh` → `notarize.sh APP` | The app is stapled before packaging: Sparkle and Homebrew copy the app out of the DMG/ZIP, and the DMG's ticket does not travel with it |
 | 9 | ZIP with `ditto -c -k --sequesterRsrc --keepParent`, DMG with `make-dmg.sh --sign` | Plain `zip -r` follows symlinks and breaks framework seals; `zip -r -y` keeps them |
@@ -354,7 +354,7 @@ A standalone Mach-O tool has no bundle and cannot carry a stapled ticket.
 
 ```bash
 codesign --force --options runtime --timestamp --identifier com.example.tool \
-  --sign "$SIGN_IDENTITY" bin/tool              # --identifier: there is no Info.plist to take it from
+  --sign "$APPLE_SIGNING_IDENTITY" bin/tool              # --identifier: there is no Info.plist to take it from
 codesign --verify --strict bin/tool
 scripts/notarize.sh bin/tool                     # zips with ditto, submits, waits, gates on Accepted; no staple
 ditto -c -k --sequesterRsrc --keepParent bin/tool dist/tool-1.2.3.zip
@@ -446,14 +446,14 @@ scripts/doctor.sh verify "$d/App-Name-1.2.3.zip"
 | Symptom | Cause | Fix |
 |---|---|---|
 | `SecKeychainItemImport: Unknown format in import` / `Unable to decode the provided data` | Secret is not base64 of a .p12 (e.g. a .cer, or broken base64) | Re-export the identity as .p12. Upload with `base64 -i … \| tr -d '\n'`. |
-| `MAC verification failed during PKCS12 import (wrong password?)` / `passphrase … not correct` | Wrong `MACOS_CERT_PASSWORD`, or an OpenSSL 3+ .p12 on older macOS | Test locally (`3`). Repackage with `openssl pkcs12 -export -legacy`. |
+| `MAC verification failed during PKCS12 import (wrong password?)` / `passphrase … not correct` | Wrong `APPLE_CERTIFICATE_PASSWORD`, or an OpenSSL 3+ .p12 on older macOS | Test locally (`3`). Repackage with `openssl pkcs12 -export -legacy`. |
 | `0 valid identities found`, `CSSMERR_TP_NOT_TRUSTED` | Developer ID G2 intermediate missing on the runner | Install it from apple.com/certificateauthority |
 | `0 identities found` after a successful import | .p12 holds only the certificate, no private key | Export from My Certificates with the key |
 | `errSecInternalComponent`, or codesign hangs | Partition list not set, keychain locked (timeout/sleep), or runner running as a LaunchDaemon | `ci-keychain.sh`; run the runner as a LaunchAgent; disable sleep |
 | `User interaction is not allowed` | Keychain locked or the key not granted to codesign | As above |
-| `…: ambiguous (matches … and …)` | Old and renewed certificates share a name | Set `SIGN_IDENTITY` to the SHA-1 |
-| `No signing certificate "Mac Development" found` / "requires a development team" | Archive tried automatic development signing (`SIGN_IDENTITY` unset) | Set `SIGN_IDENTITY` and `TEAM_ID` (`ci-keychain.sh setup` exports `SIGN_IDENTITY`): `build-app.sh` then archives with `CODE_SIGN_STYLE=Manual` and the Developer ID identity. For automatic signing, pass an API key (`-allowProvisioningUpdates -authenticationKeyPath …`). |
-| Archive or export: target "requires a provisioning profile" | Restricted entitlements under manual signing, profile missing | Install it (`MACOS_PROVISIONING_PROFILES`), set the target's `PROVISIONING_PROFILE_SPECIFIER`, map it in `EXPORT_PROVISIONING_PROFILES` (`5`) |
+| `…: ambiguous (matches … and …)` | Old and renewed certificates share a name | Set `APPLE_SIGNING_IDENTITY` to the SHA-1 |
+| `No signing certificate "Mac Development" found` / "requires a development team" | Archive tried automatic development signing (`APPLE_SIGNING_IDENTITY` unset) | Set `APPLE_SIGNING_IDENTITY` and `APPLE_TEAM_ID` (`ci-keychain.sh setup` exports `APPLE_SIGNING_IDENTITY`): `build-app.sh` then archives with `CODE_SIGN_STYLE=Manual` and the Developer ID identity. For automatic signing, pass an API key (`-allowProvisioningUpdates -authenticationKeyPath …`). |
+| Archive or export: target "requires a provisioning profile" | Restricted entitlements under manual signing, profile missing | Install it (`APPLE_PROVISIONING_PROFILES`), set the target's `PROVISIONING_PROFILE_SPECIFIER`, map it in `EXPORT_PROVISIONING_PROFILES` (`5`) |
 | `notarytool` HTTP 401 | Wrong key/issuer, or an Apple ID with its account password | Team keys need `--issuer`, individual keys must omit it. Use an app-specific password. Run `ci/preflight.yml`. |
 | Notarization status `Invalid` | Missing hardened runtime/timestamp, unsigned nested code, `get-task-allow` | Read `xcrun notarytool log ID` (saved by `notarize.sh`). Gate on status `Accepted`, never on the exit code or on the absence of "Invalid". |
 | `spctl`: `Unnotarized Developer ID` | Not notarized or not stapled; or modified after stapling | Notarize the final bytes, staple, rebuild derived artifacts (`7`) |

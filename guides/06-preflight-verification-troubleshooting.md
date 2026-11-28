@@ -9,7 +9,7 @@ Check the machine before you build. Check the artifact after you package it, in 
 | After publishing | `gh release download v1.4.0 -D /tmp/check && scripts/doctor.sh verify /tmp/check/App-1.4.0.dmg` | Checks the published bytes as users receive them; a downloaded `App-1.4.0.dmg.sha256` next to it is compared automatically |
 | Dev build | `scripts/doctor.sh verify build/App.app --allow-adhoc --allow-unnotarized --no-smoke` | Same checks; ad-hoc signing and missing notarization only warn |
 
-Both modes exit non-zero on any failure and print nothing on stdout. Configuration comes from `release.env` (`TEAM_ID`, `BUNDLE_ID`, `SIGN_IDENTITY`, `INSTALLER_IDENTITY`, `ENTITLEMENTS`, `NOTARY_*`, `GH_REPO`, `APPCAST_URL`, `SPARKLE_PUBLIC_KEY`). See `scripts/doctor.sh --help`.
+Both modes exit non-zero on any failure and print nothing on stdout. Configuration comes from `release.env` (`APPLE_TEAM_ID`, `BUNDLE_ID`, `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_SIGNING_IDENTITY`, `ENTITLEMENTS`, `NOTARY_*`, `GH_REPO`, `APPCAST_URL`, `SPARKLE_PUBLIC_KEY`). See `scripts/doctor.sh --help`.
 
 Toggles:
 - **Default is strict.** Ad-hoc signatures, a missing ticket and forbidden entitlements fail.
@@ -37,7 +37,7 @@ Run it in full every time. One run should show the whole list, not just the firs
 - [ ] **Tools are installed:** `codesign security ditto hdiutil shasum otool lipo plutil xmllint git pkgutil spctl curl python3`, plus `gh` to publish to GitHub and `create-dmg` for Finder-layout DMGs.
 
 ### Configuration
-- [ ] **One team ID everywhere:** Xcode `DEVELOPMENT_TEAM`, `TEAM_ID`, the certificate's `(TEAMID)` suffix, the notary credentials and CI secrets.
+- [ ] **One team ID everywhere:** Xcode `DEVELOPMENT_TEAM`, `APPLE_TEAM_ID`, the certificate's `(TEAMID)` suffix, the notary credentials and CI secrets.
 - [ ] **No placeholders.** No `TEAMID`, `com.example.*`, `example.com`, `localhost` or `OWNER/REPO` may remain in config, Info.plist, appcast or manifest. `doctor.sh` fails on these unless you pass `--allow-placeholder`; use that flag only for smoke tests that write to a temp path.
 
 ### Signing identity
@@ -45,14 +45,14 @@ Run it in full every time. One run should show the whole list, not just the firs
   ```bash
   security find-identity -v            # "N valid identities found"
   ```
-- [ ] **`SIGN_IDENTITY` resolves to exactly one `Developer ID Application: Name (TEAMID)`.** If it matches several, use the SHA-1. The same SHA listed from two keychains is one identity.
+- [ ] **`APPLE_SIGNING_IDENTITY` resolves to exactly one `Developer ID Application: Name (TEAMID)`.** If it matches several, use the SHA-1. The same SHA listed from two keychains is one identity.
 - [ ] **A test signature succeeds.** Listing proves neither key access nor timestamp-server reachability:
   ```bash
   cp /usr/bin/true /tmp/probe
-  codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp /tmp/probe
+  codesign --force --sign "$APPLE_SIGNING_IDENTITY" --options runtime --timestamp /tmp/probe
   codesign -dvv /tmp/probe 2>&1 | grep -E '^(Authority|Timestamp)='   # Authority=Developer ID Application: …, Timestamp=…
   ```
-- [ ] **pkg only:** `INSTALLER_IDENTITY` resolves to `Developer ID Installer: …` and `productsign` can sign a `pkgbuild --nopayload` probe.
+- [ ] **pkg only:** `APPLE_INSTALLER_SIGNING_IDENTITY` resolves to `Developer ID Installer: …` and `productsign` can sign a `pkgbuild --nopayload` probe.
 
 ### Notary credentials
 - [ ] **Validate credentials with `notarytool history`.** There is no `whoami`, and `history` has no `--limit`.
@@ -306,7 +306,7 @@ Notes:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `SecKeychainItemImport: Unknown format in import` | Secret is not a .p12 identity export (or base64 broken by newlines) | Export from Keychain Access ▸ My Certificates; `base64 -i cert.p12 \| tr -d '\n' \| gh secret set MACOS_CERT_P12` |
+| `SecKeychainItemImport: Unknown format in import` | Secret is not a .p12 identity export (or base64 broken by newlines) | Export from Keychain Access ▸ My Certificates; `base64 -i cert.p12 \| tr -d '\n' \| gh secret set APPLE_CERTIFICATE` |
 | `MAC verification failed during PKCS12 import (wrong password?)` | Password secret doesn't match the .p12 | Re-export, validate locally, re-upload both |
 | `0 valid identities found` after import | Missing intermediate or wrong cert type | Import the Developer ID intermediate; export the *Developer ID Application* identity |
 | Self-hosted runner won't register | Used a personal access token | Use the short-lived runner registration token from the repo's "New runner" page |

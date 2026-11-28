@@ -22,8 +22,8 @@ Usage:
 
 preflight checks (all run; every failure is reported with a fix):
   toolchain     full Xcode selected, license/first launch done, notarytool/stapler, CLI tools
-  config        TEAM_ID / BUNDLE_ID present, well-formed, not placeholders
-  identity      SIGN_IDENTITY (and INSTALLER_IDENTITY) present, valid, unambiguous, right team,
+  config        APPLE_TEAM_ID / BUNDLE_ID present, well-formed, not placeholders
+  identity      APPLE_SIGNING_IDENTITY (and APPLE_INSTALLER_SIGNING_IDENTITY) present, valid, unambiguous, right team,
                 plus a real test-sign probe (keychain access + timestamp server)
   notary        credentials from lib/notary-auth.sh accepted by "notarytool history"
   entitlements  ENTITLEMENTS plist lints and holds no forbidden keys
@@ -71,8 +71,8 @@ common options:
   --allow-placeholder          allow example.com/localhost/placeholder URLs and IDs
   -h, --help                   this help
 
-Configuration (env or release.env; path via RELEASE_ENV): TEAM_ID, BUNDLE_ID, SIGN_IDENTITY,
-INSTALLER_IDENTITY, ENTITLEMENTS, NOTARY_* (see lib/notary-auth.sh), GH_REPO, APPCAST_URL,
+Configuration (env or release.env; path via RELEASE_ENV): APPLE_TEAM_ID, BUNDLE_ID, APPLE_SIGNING_IDENTITY,
+APPLE_INSTALLER_SIGNING_IDENTITY, ENTITLEMENTS, NOTARY_* (see lib/notary-auth.sh), GH_REPO, APPCAST_URL,
 SPARKLE_PUBLIC_KEY, SPARKLE_BIN (directory holding generate_keys; searched otherwise),
 SPARKLE_ACCOUNT (generate_keys --account, when the key is not under the default account).
 
@@ -205,7 +205,7 @@ sig_details() {
         gate "$ALLOW_ADHOC" "$label: not signed with Developer ID Application (leaf: $auth)"
         fix "Apple Development / Apple Distribution signatures are rejected outside the App Store; re-sign with Developer ID Application"
       fi
-      if [[ -n "${TEAM_ID:-}" && "$SIG_TEAM" != "$TEAM_ID" ]]; then bad "$label: TeamIdentifier=$SIG_TEAM, expected $TEAM_ID"; fi
+      if [[ -n "${APPLE_TEAM_ID:-}" && "$SIG_TEAM" != "$APPLE_TEAM_ID" ]]; then bad "$label: TeamIdentifier=$SIG_TEAM, expected $APPLE_TEAM_ID"; fi
     elif [[ "$SIG_TEAM" != "$main_team" ]]; then
       if (( exe_type )); then
         soft "$label: helper executable signed by team $SIG_TEAM, not the app's ($main_team)"
@@ -329,11 +329,11 @@ pf_config() {
   local lvl=soft
   log "configuration"
   [[ "$PUBLIC" == 1 ]] && lvl=bad
-  if [[ -z "${TEAM_ID:-}" ]]; then
-    $lvl "TEAM_ID is not set (team cross-checks disabled)"; fix "set TEAM_ID in release.env (10 characters; developer.apple.com > Membership)"
-  elif is_placeholder "$TEAM_ID"; then gate "$ALLOW_PLACEHOLDER" "TEAM_ID is a placeholder: $TEAM_ID"
-  elif [[ ! "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then bad "TEAM_ID '$TEAM_ID' is not 10 upper-case letters/digits"
-  else ok "TEAM_ID $TEAM_ID"; fi
+  if [[ -z "${APPLE_TEAM_ID:-}" ]]; then
+    $lvl "APPLE_TEAM_ID is not set (team cross-checks disabled)"; fix "set APPLE_TEAM_ID in release.env (10 characters; developer.apple.com > Membership)"
+  elif is_placeholder "$APPLE_TEAM_ID"; then gate "$ALLOW_PLACEHOLDER" "APPLE_TEAM_ID is a placeholder: $APPLE_TEAM_ID"
+  elif [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then bad "APPLE_TEAM_ID '$APPLE_TEAM_ID' is not 10 upper-case letters/digits"
+  else ok "APPLE_TEAM_ID $APPLE_TEAM_ID"; fi
   if [[ -z "${BUNDLE_ID:-}" ]]; then $lvl "BUNDLE_ID is not set (bundle id checks disabled)"
   elif [[ "$BUNDLE_ID" == com.example.* ]]; then gate "$ALLOW_PLACEHOLDER" "BUNDLE_ID is a placeholder: $BUNDLE_ID"
   elif [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then bad "BUNDLE_ID '$BUNDLE_ID' is not reverse-DNS (letters, digits, '-', '.')"
@@ -382,9 +382,9 @@ resolve_identity() {
     fix "Developer ID distribution needs '$prefix: Name (TEAMID)'"
     return 1
   fi
-  if [[ -n "${TEAM_ID:-}" && "$ID_NAME" != *"($TEAM_ID)" ]]; then
-    bad "$label '$ID_NAME' does not belong to TEAM_ID $TEAM_ID"
-    fix "use one team everywhere: Xcode DEVELOPMENT_TEAM, TEAM_ID, certificates, notary credentials"
+  if [[ -n "${APPLE_TEAM_ID:-}" && "$ID_NAME" != *"($APPLE_TEAM_ID)" ]]; then
+    bad "$label '$ID_NAME' does not belong to APPLE_TEAM_ID $APPLE_TEAM_ID"
+    fix "use one team everywhere: Xcode DEVELOPMENT_TEAM, APPLE_TEAM_ID, certificates, notary credentials"
     return 1
   fi
   ok "$label: $ID_NAME ($ID_SHA)"
@@ -411,13 +411,13 @@ sign_probe_hint() {
 pf_identity() {
   local out
   log "signing identities"
-  if [[ -z "${SIGN_IDENTITY:-}" ]]; then
-    bad "SIGN_IDENTITY is not set"
+  if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    bad "APPLE_SIGNING_IDENTITY is not set"
     out="$(security find-identity -v 2>&1 || true)"
     out="$(printf '%s\n' "$out" | grep 'Developer ID Application' || true)"
     if [[ -n "$out" ]]; then note "available:"; indent "$out" 5; fi
-    fix "set SIGN_IDENTITY to 'Developer ID Application: Name (TEAMID)' or its SHA-1"
-  elif resolve_identity "$SIGN_IDENTITY" "Developer ID Application" SIGN_IDENTITY; then
+    fix "set APPLE_SIGNING_IDENTITY to 'Developer ID Application: Name (TEAMID)' or its SHA-1"
+  elif resolve_identity "$APPLE_SIGNING_IDENTITY" "Developer ID Application" APPLE_SIGNING_IDENTITY; then
     # A real signature proves the private key is usable and the timestamp server reachable;
     # a listing in find-identity proves neither.
     cp /usr/bin/true "$WORK/probe"
@@ -432,7 +432,7 @@ pf_identity() {
       bad "test-sign probe failed"; indent "$out" 4; sign_probe_hint "$out"
     fi
   fi
-  if [[ -n "${INSTALLER_IDENTITY:-}" ]] && resolve_identity "$INSTALLER_IDENTITY" "Developer ID Installer" INSTALLER_IDENTITY; then
+  if [[ -n "${APPLE_INSTALLER_SIGNING_IDENTITY:-}" ]] && resolve_identity "$APPLE_INSTALLER_SIGNING_IDENTITY" "Developer ID Installer" APPLE_INSTALLER_SIGNING_IDENTITY; then
     if out="$(pkgbuild --nopayload --identifier com.example.doctor.probe --version 1 "$WORK/probe.pkg" 2>&1)" \
        && out="$(productsign --sign "$ID_SHA" --timestamp "$WORK/probe.pkg" "$WORK/probe-signed.pkg" 2>&1)"; then
       ok "installer test-sign probe"
@@ -459,7 +459,7 @@ pf_notary() {
     fix "profile stored in a non-default keychain (CI): set NOTARY_KEYCHAIN=/path/to/temp.keychain-db"
   fi
   if contains "$out" "401" || contains "$out" "nauthenticated" || contains "$out" "nvalid credentials"; then
-    fix "401: app-specific password revoked or mistyped (account.apple.com), API key revoked, or wrong issuer (team keys need NOTARY_ISSUER, individual keys must omit it)"
+    fix "401: app-specific password revoked or mistyped (account.apple.com), API key revoked, or wrong issuer (team keys need APPLE_API_ISSUER, individual keys must omit it)"
   fi
   if contains "$out" "403" || contains "$out" "agreement"; then
     fix "403: the Account Holder must accept the latest agreement at developer.apple.com/account"
@@ -733,8 +733,8 @@ verify_app() {
         [[ -n "$k" ]] || continue
         want="$(plist_get "$ENTITLEMENTS" "$k")"; v="$(plist_get "$ent_main" "$k")"
         # Xcode expands these build variables when it signs; the source file keeps them literally.
-        if [[ -n "${TEAM_ID:-}" ]]; then
-          want="${want//\$(AppIdentifierPrefix)/$TEAM_ID.}"; want="${want//\$(TeamIdentifierPrefix)/$TEAM_ID.}"
+        if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
+          want="${want//\$(AppIdentifierPrefix)/$APPLE_TEAM_ID.}"; want="${want//\$(TeamIdentifierPrefix)/$APPLE_TEAM_ID.}"
         fi
         if [[ -z "$v" ]]; then bad "$label: entitlement $k missing (expected from $(basename "$ENTITLEMENTS"))"
         elif [[ "$v" != "$want" ]]; then bad "$label: entitlement $k = $v, expected $want"; fi
@@ -977,7 +977,7 @@ verify_pkg() {
   log "pkg: $pkg"
   if out="$(pkgutil --check-signature "$pkg" 2>&1)" && contains "$out" "Developer ID Installer:"; then
     ok "$label: signed by $(printf '%s\n' "$out" | sed -n 's/.*\(Developer ID Installer:.*\)/\1/p' | head -1)"
-    if [[ -n "${TEAM_ID:-}" ]] && ! contains "$out" "($TEAM_ID)"; then bad "$label: installer certificate is not from team $TEAM_ID"; fi
+    if [[ -n "${APPLE_TEAM_ID:-}" ]] && ! contains "$out" "($APPLE_TEAM_ID)"; then bad "$label: installer certificate is not from team $APPLE_TEAM_ID"; fi
     contains "$out" "Notarization: trusted" && ok "$label: notarization trusted"
   else
     gate "$ALLOW_ADHOC" "$label: not signed with Developer ID Installer"; indent "$out" 4
@@ -1034,7 +1034,7 @@ run_verify() {
     GK_ENABLED=0
     warn "spctl --status: '$out'. Gatekeeper verdicts are meaningless here; relying on stapler validate + the online notarization check"
   fi
-  if [[ -z "${TEAM_ID:-}" && "$ALLOW_ADHOC" != 1 ]]; then soft "TEAM_ID unset: signing team not cross-checked"; fi
+  if [[ -z "${APPLE_TEAM_ID:-}" && "$ALLOW_ADHOC" != 1 ]]; then soft "APPLE_TEAM_ID unset: signing team not cross-checked"; fi
   for a in "${ARTIFACTS[@]}"; do
     a="${a%/}"
     if [[ ! -e "$a" ]]; then bad "no such artifact: $a"; continue; fi

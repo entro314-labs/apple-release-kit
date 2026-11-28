@@ -25,7 +25,7 @@ preflight      scripts/doctor.sh preflight --version V --public       (collects 
 build          scripts/build-app.sh --kind xcode|swiftpm --out DIR --version V --build N --universal
 sign           exportArchive does it for Xcode; otherwise scripts/sign.sh (inside-out, runtime, timestamp)
 notarize app   scripts/notarize.sh App.app                            (submit → persist id → wait → info == Accepted → staple app)
-package        scripts/make-dmg.sh --app App.app --out App.dmg --sign "$SIGN_IDENTITY"   (from the STAPLED app)
+package        scripts/make-dmg.sh --app App.app --out App.dmg --sign "$APPLE_SIGNING_IDENTITY"   (from the STAPLED app)
                ditto -c -k --sequesterRsrc --keepParent App.app App.zip   (Sparkle zip, after stapling)
 notarize dmg   scripts/notarize.sh App.dmg                            (its own submission; staple the DMG)
 sparkle sign   sign_update on the exact bytes you publish; nothing touches them afterwards

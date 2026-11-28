@@ -2,9 +2,9 @@
 # Run it after changing any secret or the runner, and before tagging.
 #
 # Fails (exit 1) when:
-#   - a credential group is partially set (e.g. NOTARY_KEY_ID without NOTARY_KEY_BASE64), or no
+#   - a credential group is partially set (e.g. APPLE_API_KEY without APPLE_API_KEY_BASE64), or no
 #     notarization method is configured at all (checked by scripts/ci-keychain.sh setup);
-#   - the .p12 does not import or yields no valid, unambiguous Developer ID identity of TEAM_ID;
+#   - the .p12 does not import or yields no valid, unambiguous Developer ID identity of APPLE_TEAM_ID;
 #   - a provisioning profile is expired, of another team, or does not cover the certificate;
 #   - any configured notarization method is rejected by Apple ("notarytool history");
 #   - the toolchain/identity checks of scripts/doctor.sh preflight fail;
@@ -37,10 +37,10 @@ jobs:
     environment: release
     timeout-minutes: 30
     env:
-      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-      NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-      NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
     steps:
       # A self-hosted runner keeps state between jobs and gets the release secrets here: only run
       # the default branch's scripts on it.
@@ -62,13 +62,13 @@ jobs:
 
       - name: Load release configuration
         env:
-          TEAM_ID: ${{ vars.TEAM_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           source scripts/lib/common.sh
           load_env "${RELEASE_ENV:-release.env}"
-          require_vars TEAM_ID
-          for key in TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY; do
+          require_vars APPLE_TEAM_ID
+          for key in APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY; do
             if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
           done
 
@@ -96,10 +96,10 @@ jobs:
       - name: Import signing identity into a temporary keychain
         id: keychain
         env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          MACOS_PROVISIONING_PROFILES: ${{ secrets.MACOS_PROVISIONING_PROFILES }}
-          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILES: ${{ secrets.APPLE_PROVISIONING_PROFILES }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
         run: scripts/ci-keychain.sh setup
 
       # Each configured method separately: notary-auth.sh uses only the first complete one, so a
@@ -110,12 +110,12 @@ jobs:
           source scripts/lib/common.sh
           source scripts/lib/notary-auth.sh
           checked=0
-          if [[ -n "${NOTARY_KEY_PATH:-}" ]]; then
-            ( unset NOTARY_APPLE_ID NOTARY_PASSWORD NOTARY_PROFILE; notary_auth_init; notary_check )
+          if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+            ( unset APPLE_ID APPLE_PASSWORD NOTARY_PROFILE; notary_auth_init; notary_check )
             checked=$((checked + 1))
           fi
-          if [[ -n "${NOTARY_APPLE_ID:-}" ]]; then
-            ( unset NOTARY_KEY_PATH NOTARY_KEY_ID NOTARY_ISSUER NOTARY_PROFILE; notary_auth_init; notary_check )
+          if [[ -n "${APPLE_ID:-}" ]]; then
+            ( unset APPLE_API_KEY_PATH APPLE_API_KEY APPLE_API_ISSUER NOTARY_PROFILE; notary_auth_init; notary_check )
             checked=$((checked + 1))
           fi
           (( checked > 0 )) || die "no notarization method configured"
