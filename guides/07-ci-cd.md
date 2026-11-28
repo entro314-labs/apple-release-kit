@@ -1,15 +1,17 @@
 # 07 — CI/CD: building, notarizing and publishing from CI
 
-Workflows: `ci/release.yml` (release) and `ci/preflight.yml` (credential check). Copy them to
-`.github/workflows/` and the scripts to `scripts/`. Configuration that is not secret lives in
-`release.env` at the repository root (see `CONTRACT.md` for its keys).
+Workflows: `.github/workflows/release.yml` (release) and `.github/workflows/preflight.yml`
+(credential check) in this kit, both reusable (`workflow_call`). An app repository calls them,
+pinned to a commit SHA, and keeps no copy of the scripts: the release workflow checks out the kit
+at that SHA and runs `scripts/release.sh`, the same pipeline as a local release. Configuration
+that is not secret lives in `release.env` at the app's repository root (see `CONTRACT.md`).
 
 ## 1. Choose where the release runs
 
 | Option | Use when | Signing | Watch out for |
 |---|---|---|---|
-| GitHub-hosted macOS (`macos-26`, `macos-15`) | Default for Developer ID releases | .p12 secret, imported into a temporary keychain per job (`scripts/ci-keychain.sh`) | macOS minutes are billed at a multiple of Linux minutes: put cheap gates (CHANGELOG, tag format, release state) first. Images change Xcode defaults: pin `XCODE_PATH`. No GUI session: Finder AppleScript DMG layouts fail, use `DMG_LAYOUT=plain`. |
-| Self-hosted Mac | Hosted runners lack a needed Xcode/macOS, builds are too slow, or a GUI session is needed | Same temporary keychain; never the login keychain | State survives between jobs (workspace, keychain search list, profiles, tokens in `.git/config`). Untrusted code runs on your machine. See `1.1`. |
+| GitHub-hosted macOS (`macos-26`, `macos-15`) | Default for Developer ID releases | .p12 secret, imported into a temporary keychain per job (`scripts/ci-keychain.sh`) | macOS minutes are billed at a multiple of Linux minutes: put cheap gates (tag, release state) first. Images change Xcode defaults: pin `xcode_path`. No GUI session: Finder AppleScript DMG layouts fail, use `DMG_LAYOUT=plain`. |
+| Self-hosted Mac | Hosted runners lack a needed Xcode/macOS, builds are too slow, or a GUI session is needed | A temporary keychain from the .p12, or (APPLE_CERTIFICATE unset) the identity already in the runner user's login keychain (`ci-keychain.sh` keychain mode) | State survives between jobs (workspace, keychain search list, profiles, tokens in `.git/config`). Untrusted code runs on your machine. See `1.1`. |
 | Xcode Cloud | App Store / TestFlight builds | Apple-managed (cloud) signing, no .p12 in the repo | Output lands in App Store Connect, not on GitHub, Sparkle or Homebrew: keep direct downloads on GitHub Actions. See `1.2` and `09-mac-app-store.md`. |
 | `tauri-apps/tauri-action`, electron-builder | Tauri/Electron apps | The bundler imports the .p12 and notarizes itself from env vars | Bundling, signing and DMG creation happen in one pass with no hook in between. See `1.3` and `7`. |
 
@@ -104,9 +106,21 @@ Put the release job in a shared repository as a reusable workflow (`on: workflow
 `release.yml` a thin caller:
 
 ```yaml
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
 jobs:
   release:
-    uses: OWNER/release-kit/.github/workflows/release.yml@v1   # a tag or SHA, never a moving branch
+    permissions:
+      contents: write   # draft, upload, publish
+      issues: write     # the release-failure issue
+    uses: entro314-labs/apple-release-kit/.github/workflows/release.yml@<commit sha>   # never a moving ref
+    with:
+      macos_runner: macos-26        # or one self-hosted label
+      tap_repo: OWNER/homebrew-tap  # optional
+      tap_workflow: update-cask.yml
     secrets: inherit
 ```
 
@@ -118,27 +132,28 @@ Secrets (Settings ▸ Secrets and variables ▸ Actions, or environment-scoped o
 
 | Secret | Required | Content |
 |---|---|---|
-| `APPLE_CERTIFICATE` | yes | base64, one line, of the Developer ID Application .p12 (certificate + private key) |
-| `APPLE_CERTIFICATE_PASSWORD` | yes | the .p12 export password |
+| `APPLE_CERTIFICATE` | hosted runners | base64, one line, of the Developer ID Application .p12 (certificate + private key). Unset on a self-hosted runner whose login keychain holds the identity (keychain mode; `APPLE_SIGNING_IDENTITY` from `release.env`) |
+| `APPLE_CERTIFICATE_PASSWORD` | with the .p12 | the .p12 export password |
 | `APPLE_API_KEY_BASE64` + `APPLE_API_KEY` | one notary group | base64 of `AuthKey_KEYID.p8`; its Key ID |
 | `APPLE_API_ISSUER` | team API keys only | Issuer ID (UUID above the key table). Leave unset for an individual key. |
 | `APPLE_ID` + `APPLE_PASSWORD` | other notary group | Apple ID and app-specific password (team from `APPLE_TEAM_ID`) |
 | `APPLE_PROVISIONING_PROFILES` | no | base64 of each .provisionprofile, separated by newlines |
-| `TAP_TOKEN` | with `TAP_REPO` | fine-grained token on the tap repository: Contents read/write, Actions read |
+| `SPARKLE_PRIVATE_KEY` | Sparkle apps | the EdDSA private key (`generate_keys -x FILE`), passed to `sign_update` on stdin |
+| `APPCAST_PUBLISH_TOKEN` | if `APPCAST_PUBLISH_CMD` needs one | exposed to `APPCAST_PUBLISH_CMD` only |
+| `TAP_TOKEN` | with `tap_repo` | fine-grained token on the tap repository: Contents read/write, Actions read |
 
-Variables (Settings ▸ Variables, or `release.env` for `APPLE_TEAM_ID`):
+Inputs of the reusable workflow (`with:`); everything else (`APPLE_TEAM_ID`, `APPLE_SIGNING_IDENTITY`,
+`BUILD_KIND`, `UNIVERSAL`, `DMG_LAYOUT`, `BUILD_NUMBER_OFFSET`, Sparkle) comes from `release.env`:
 
-| Variable | Default | Meaning |
+| Input | Default | Meaning |
 |---|---|---|
-| `APPLE_TEAM_ID` | from `release.env` | Apple team ID. Use the same one in the project, the certificate and the secrets. |
-| `XCODE_PATH` | runner default | e.g. `/Applications/Xcode_26.1.app`; exported as `DEVELOPER_DIR` |
-| `XCODE_MIN_MAJOR` | unset | fail early when the selected Xcode is older (e.g. `26`) |
-| `MACOS_RUNNER` | `macos-26` | hosted runner label |
-| `BUILD_KIND` | `xcode` | `xcode` or `swiftpm` (see `scripts/build-app.sh`) |
-| `UNIVERSAL` / `REQUIRED_ARCHS` | `true` / `arm64 x86_64` | universal build and the architectures verification requires |
-| `DMG_LAYOUT` | `plain` | `finder` needs a GUI session (self-hosted, logged in) |
-| `BUILD_NUMBER_OFFSET` | `0` | added to the run number for CFBundleVersion (keeps it increasing after switching workflows) |
-| `TAP_REPO`, `TAP_WORKFLOW`, `TAP_EVENT` | unset, unset, `app-release` | optional downstream dispatch (Homebrew tap) |
+| `tag` | the pushed tag | an existing tag to release; never created |
+| `macos_runner` | `macos-26` | runner label; one self-hosted label is allowed (trust guard, keychain mode) |
+| `environment` | `release` | deployment environment with the secrets and required reviewers |
+| `release_env` | `release.env` | path in the app repository |
+| `build_number` | computed | CFBundleVersion override (default: feed + 1 with Sparkle, else commits + `BUILD_NUMBER_OFFSET`) |
+| `xcode_path` / `xcode_min_major` | runner default / unset | e.g. `/Applications/Xcode_26.1.app` (exported as `DEVELOPER_DIR`); fail when older than the major |
+| `tap_repo`, `tap_workflow`, `tap_event` | unset, unset, `app-release` | optional downstream dispatch (Homebrew tap) when the release becomes Latest |
 
 Rules:
 
@@ -154,10 +169,9 @@ Rules:
 base64 -i AuthKey_KEYID.p8 | tr -d '\n' | gh secret set APPLE_API_KEY_BASE64 --env release
 printf %s 'KEYID'        | gh secret set APPLE_API_KEY --env release
 printf %s 'ISSUER-UUID'  | gh secret set APPLE_API_ISSUER --env release   # team keys only
-gh variable set APPLE_TEAM_ID --body TEAMID
 { base64 -i App.provisionprofile; echo; base64 -i Extension.provisionprofile; } | tr -d '\r' \
   | gh secret set APPLE_PROVISIONING_PROFILES --env release
-gh secret list --env release; gh variable list
+gh secret list --env release
 ```
 
 ## 3. Export the signing identity (.p12)
@@ -299,34 +313,34 @@ profile.
   launch the signed app on the runner and fail on exit 137 (`scripts/doctor.sh verify` does a smoke launch).
   Any other exit status from a headless GUI app is not this failure.
 
-## 6. Workflow anatomy (`ci/release.yml`)
+## 6. Workflow anatomy (`.github/workflows/release.yml`)
 
-Triggers: a `v*` tag push, or `workflow_dispatch` with an existing tag. The workflow never creates tags.
-`gh release create` without `--verify-tag` creates a missing tag on the default branch's HEAD.
+Triggers: the caller's `v*` tag push (or a dispatch with an existing `tag`). The workflow never creates
+tags: release-kit created and pushed it, with the notes in its annotation. The pipeline is
+`scripts/release.sh`, one step per workflow step (`--only STEP`), so each step gets only the secrets it
+needs and its own timeout.
 
 | # | Step | Why here |
 |---|---|---|
-| 1 | Resolve tag → version, marketing version, build number | Tag must be `vX.Y.Z[-pre]`. CFBundleShortVersionString gets the three integers only (App Store Connect rejects more, ITMS-90060). CFBundleVersion = run number + `BUILD_NUMBER_OFFSET`, or the `build_number` input. Sparkle compares CFBundleVersion, so it must increase on every release. |
-| 2 | Trust guard (self-hosted only) | Before any tag code runs on the machine |
-| 3 | Checkout `refs/tags/TAG` | `persist-credentials: false`, `clean: true` |
-| 4 | CHANGELOG gate | First real check: needs a `## [X.Y.Z]` / `## X.Y.Z` / `## vX.Y.Z` section, not empty, no TODO/TBD. That section becomes the release notes. |
-| 5 | Release state | none → create; draft → reuse; published → only with `replace_assets: true`; immutable → stop |
-| 6 | Load `release.env`, select Xcode | The `APPLE_TEAM_ID` variable wins over `release.env`; the result goes to `$GITHUB_ENV` once. Fails when Xcode is older than `XCODE_MIN_MAJOR`. |
-| 7 | `ci-keychain.sh setup` → `doctor.sh preflight --skip git,gh` | Identity, notary credentials and toolchain checked before the long build. The tag already exists, so the git/gh "tag free" checks are skipped explicitly. |
-| 8 | `build-app.sh` → `notarize.sh APP` | The app is stapled before packaging: Sparkle and Homebrew copy the app out of the DMG/ZIP, and the DMG's ticket does not travel with it |
-| 9 | ZIP with `ditto -c -k --sequesterRsrc --keepParent`, DMG with `make-dmg.sh --sign` | Plain `zip -r` follows symlinks and breaks framework seals; `zip -r -y` keeps them |
-| 10 | `notarize.sh DMG` | A ticket is looked up by code-directory hash, so a container built after the app's submission needs its own |
-| 11 | Checksums + `doctor.sh verify` | Verifies the artifacts exactly as users receive them (unzip, mount) |
-| 12 | Keychain cleanup | `always()`, as soon as signing is done |
-| 13 | Upload to a draft → download and verify → publish | Users never see a half-uploaded release. `--clobber` deletes and then uploads, one asset at a time. |
-| 14 | Post-publish verify | Downloads again and compares SHA-256 with the verified bytes. In public repositories it also downloads anonymously, as a user would. |
-| 15 | Tap dispatch (optional) | `repository_dispatch` with tag, version, asset, sha256. Remembers the existing run IDs first and waits for the first new one with `gh run watch --exit-status` (no clock comparison). Retries only the dispatch request itself. |
-| 16 | Rollback | Only if publishing succeeded and the post-publish verification did not: reverts the release to a draft and keeps the assets for inspection. A failed tap run leaves a verified release up. |
-| 17 | Alert issue | Always the last step. Creates the `release-alert` label if needed (`gh issue create --label` fails on a missing label) and comments on an open issue for the same tag instead of opening a duplicate. |
+| 1 | Resolve the tag to a SHA | Every later step uses the SHA: a tag moved mid-run cannot swap the code after the trust guard |
+| 2 | Trust guard (self-hosted only) | Before any tag code runs on the machine: the commit must be on the default branch |
+| 3 | Check out the app at the SHA (`fetch-depth: 0`) and the kit at the SHA the caller pinned | Full history for the commit-count build number and the previous tag. `persist-credentials: false` |
+| 4 | Fetch the annotated tag object | The notes live in the tag annotation; a lightweight tag stops the run at the notes gate |
+| 5 | Load `release.env`, select Xcode | Sparkle without `APPCAST_PUBLISH_CMD` is refused here: a detached tag checkout cannot push the feed to a branch |
+| 6 | `ci-keychain.sh setup` | p12 or keychain mode; exports the identity's SHA-1 and the .p8 path |
+| 7 | `release.sh --only preflight --skip-checks git` | doctor.sh preflight (toolchain, identity, notary, gh, feed, Sparkle key) and the pushed tag at HEAD |
+| 8 | `bump`, `notes` (`RELEASE_NOTES_REVIEWED=1`) | Build number; notes from the tag annotation |
+| 9 | `build`, `verify-app`, `notarize-app`, `dmg`, `notarize-dmg`, `sparkle-sign` | The app is stapled before packaging; the DMG gets its own submission; sha256 (and the EdDSA signature) of the exact bytes |
+| 10 | Keychain cleanup | `always()`, as soon as signing is done |
+| 11 | `github-release` | Draft on the pushed tag (`--verify-tag`), upload, verify digests, publish; Latest only when no published stable release is newer |
+| 12 | `appcast` (Sparkle) → `verify-published` | The feed goes out after the asset is public; then the published bytes are downloaded and verified |
+| 13 | Tap dispatch (optional, Latest only) | `repository_dispatch` with tag, version, asset, sha256. Remembers the existing run IDs first and waits for the first new one with `gh run watch --exit-status`. |
+| 14 | Rollback | Only if the published release failed verification and no feed item points at it: reverts it to a draft. A failed tap run leaves a verified release up. |
+| 15 | Alert issue | Always the last step. Creates the `release-alert` label if needed and comments on an open issue for the same tag instead of opening a duplicate. |
 
 More rules:
 
-- `concurrency: release-<tag>` with `cancel-in-progress: false`. A cancelled upload leaves a half-replaced release.
+- `concurrency: macos-release-<repo>-<tag>` with `cancel-in-progress: false`. A cancelled upload leaves a half-replaced release.
 - Steps that need secrets get them through `env:`, never through `${{ }}` inside `run:`. The tag and other
   inputs also reach scripts only through `env:` (no script injection).
 - Asset names: GitHub rewrites spaces and some other characters in uploaded file names. Build names without
@@ -371,13 +385,14 @@ Gatekeeper checks a bare binary's ticket online on first run. Require exactly on
 Application identity in the CI keychain, as `ci-keychain.sh` does, so the wrong certificate is never
 picked.
 
-### 6.2 Preflight workflow (`ci/preflight.yml`)
+### 6.2 Preflight workflow (`.github/workflows/preflight.yml`)
 
-Dispatch it after changing secrets, variables or the runner, and before tagging. It runs
+Call it from a `workflow_dispatch` workflow in the app repository (same inputs and secrets as the
+release), and run it after changing secrets, variables or the runner, and before tagging. It runs
 `ci-keychain.sh setup` (exit 1 on partial or missing groups, bad .p12, wrong team, unusable profiles), then
 `notarytool history` separately for every configured method. A broken fallback then surfaces before
 it is needed. It also runs `doctor.sh preflight --skip git,gh` and checks that `TAP_TOKEN` can see
-`TAP_WORKFLOW`. If you schedule it, keep in mind that required reviewers on the `release` environment
+`tap_workflow`. If you schedule it, keep in mind that required reviewers on the `release` environment
 hold every scheduled run until someone approves it.
 
 ## 7. Modifying a bundle after it was signed
@@ -424,8 +439,7 @@ Verify before replacing anything:
 ## 8. Monitoring with gh
 
 ```bash
-gh workflow run release.yml -f tag=v1.2.3                      # dispatch an existing tag
-gh workflow run release.yml -f tag=v1.2.3 -f self_hosted=true
+gh workflow run release.yml -f tag=v1.2.3                      # the caller, if it has a tag input
 gh workflow run preflight.yml
 gh run list --workflow release.yml --limit 5
 gh run watch RUN_ID --exit-status                              # non-zero when the run fails
@@ -461,7 +475,7 @@ scripts/doctor.sh verify "$d/App-Name-1.2.3.zip"
 | `…: ambiguous (matches … and …)` | Old and renewed certificates share a name | Set `APPLE_SIGNING_IDENTITY` to the SHA-1 |
 | `No signing certificate "Mac Development" found` / "requires a development team" | Archive tried automatic development signing (`APPLE_SIGNING_IDENTITY` unset) | Set `APPLE_SIGNING_IDENTITY` and `APPLE_TEAM_ID` (`ci-keychain.sh setup` exports `APPLE_SIGNING_IDENTITY`): `build-app.sh` then archives with `CODE_SIGN_STYLE=Manual` and the Developer ID identity. For automatic signing, pass an API key (`-allowProvisioningUpdates -authenticationKeyPath …`). |
 | Archive or export: target "requires a provisioning profile" | Restricted entitlements under manual signing, profile missing | Install it (`APPLE_PROVISIONING_PROFILES`), set the target's `PROVISIONING_PROFILE_SPECIFIER`, map it in `EXPORT_PROVISIONING_PROFILES` (`5`) |
-| `notarytool` HTTP 401 | Wrong key/issuer, or an Apple ID with its account password | Team keys need `--issuer`, individual keys must omit it. Use an app-specific password. Run `ci/preflight.yml`. |
+| `notarytool` HTTP 401 | Wrong key/issuer, or an Apple ID with its account password | Team keys need `--issuer`, individual keys must omit it. Use an app-specific password. Run the preflight workflow. |
 | Notarization status `Invalid` | Missing hardened runtime/timestamp, unsigned nested code, `get-task-allow` | Read `xcrun notarytool log ID` (saved by `notarize.sh`). Gate on status `Accepted`, never on the exit code or on the absence of "Invalid". |
 | `spctl`: `Unnotarized Developer ID` | Not notarized or not stapled; or modified after stapling | Notarize the final bytes, staple, rebuild derived artifacts (`7`) |
 | App killed at launch, exit 137 / `Killed: 9` | Profile does not cover the signing certificate or the entitlements | `5` |

@@ -1,5 +1,13 @@
-# Release preflight: proves the signing and notarization setup works before a tag is pushed.
-# Run it after changing any secret or the runner, and before tagging.
+# Reusable release preflight (workflow_call): proves the signing and notarization setup works
+# before a tag is pushed. Call it from a workflow_dispatch workflow in the app repository and run
+# it after changing any secret or the runner, and before tagging:
+#
+#   on: workflow_dispatch
+#   permissions: { contents: read }
+#   jobs:
+#     preflight:
+#       uses: entro314-labs/apple-release-kit/.github/workflows/preflight.yml@<commit sha>
+#       secrets: inherit
 #
 # Fails (exit 1) when:
 #   - a credential group is partially set (e.g. APPLE_API_KEY without APPLE_API_KEY_BASE64), or no
@@ -8,39 +16,80 @@
 #   - a provisioning profile is expired, of another team, or does not cover the certificate;
 #   - any configured notarization method is rejected by Apple ("notarytool history");
 #   - the toolchain/identity checks of scripts/doctor.sh preflight fail;
-#   - TAP_REPO is set but TAP_TOKEN cannot see TAP_WORKFLOW.
-name: Release preflight
+#   - tap_repo is set but TAP_TOKEN cannot see tap_workflow.
+name: macOS release preflight
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      self_hosted:
-        description: Run on the self-hosted macOS runner
-        type: boolean
-        default: false
+      macos_runner:
+        description: Runner label (same as the release workflow's)
+        type: string
+        default: macos-26
+      environment:
+        description: Deployment environment holding the release secrets (the release job's, so its secrets are the ones tested)
+        type: string
+        default: release
+      release_env:
+        description: Path of release.env in the app repository
+        type: string
+        default: release.env
+      xcode_path:
+        description: Xcode.app to use; default - the runner's selected Xcode
+        type: string
+        default: ''
+      xcode_min_major:
+        description: Fail when the Xcode major version is lower than this
+        type: string
+        default: ''
+      tap_repo:
+        description: OWNER/REPO the release workflow notifies (checks TAP_TOKEN)
+        type: string
+        default: ''
+      tap_workflow:
+        type: string
+        default: ''
+    secrets:
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_PROVISIONING_PROFILES:
+        required: false
+      APPLE_API_KEY_BASE64:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      TAP_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-preflight-${{ github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
   credentials:
-    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "macOS"]') || vars.MACOS_RUNNER || 'macos-26' }}
-    # Same environment as the release job, so environment-scoped secrets are the ones tested.
-    environment: release
+    runs-on: ${{ inputs.macos_runner }}
+    environment: ${{ inputs.environment }}
     timeout-minutes: 30
+    concurrency:
+      group: macos-release-preflight-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
     env:
       APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      RELEASE_ENV: ${{ github.workspace }}/app/${{ inputs.release_env }}
+      KIT: ${{ github.workspace }}/kit/scripts
     steps:
       # A self-hosted runner keeps state between jobs and gets the release secrets here: only run
       # the default branch's scripts on it.
@@ -54,19 +103,28 @@ jobs:
           [[ "$GITHUB_REF" == "refs/heads/$default_branch" ]] \
             || { echo "::error::$GITHUB_REF is not $default_branch; refusing to run its scripts with release secrets on a self-hosted runner"; exit 1; }
 
-      - name: Check out
+      - name: Check out the app
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: app
           persist-credentials: false
           clean: true
 
+      - name: Check out the kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+
       - name: Load release configuration
-        env:
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        working-directory: app
         run: |
           set -euo pipefail
-          source scripts/lib/common.sh
-          load_env "${RELEASE_ENV:-release.env}"
+          source "$KIT/lib/common.sh"
+          [[ -f "$RELEASE_ENV" ]] || die "$RELEASE_ENV not found"
+          load_env "$RELEASE_ENV"
           require_vars APPLE_TEAM_ID
           for key in APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY; do
             if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
@@ -74,13 +132,13 @@ jobs:
 
       - name: Select Xcode
         env:
-          XCODE_PATH: ${{ vars.XCODE_PATH }}
-          XCODE_MIN_MAJOR: ${{ vars.XCODE_MIN_MAJOR }}
+          XCODE_PATH: ${{ inputs.xcode_path }}
+          XCODE_MIN_MAJOR: ${{ inputs.xcode_min_major }}
         run: |
           set -euo pipefail
           if [[ -n "$XCODE_PATH" ]]; then
             if [[ ! -d "$XCODE_PATH/Contents/Developer" ]]; then
-              echo "::error::XCODE_PATH '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1
+              echo "::error::xcode_path '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1
             fi
             export DEVELOPER_DIR="$XCODE_PATH/Contents/Developer"
             echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
@@ -88,27 +146,29 @@ jobs:
           ver="$(xcodebuild -version)"; ver="${ver%%$'\n'*}"; major="${ver#Xcode }"; major="${major%%.*}"
           echo "$ver"
           if [[ -n "$XCODE_MIN_MAJOR" ]] && (( major < XCODE_MIN_MAJOR )); then
-            echo "::error::$ver is older than the required Xcode $XCODE_MIN_MAJOR; set XCODE_PATH"; exit 1
+            echo "::error::$ver is older than the required Xcode $XCODE_MIN_MAJOR; set xcode_path"; exit 1
           fi
 
       # Validates every credential group before touching the keychain (collect-all, exit 1 on a
       # partial group), then imports the .p12, checks identity/team/expiry and the profiles.
-      - name: Import signing identity into a temporary keychain
+      - name: Signing keychain
         id: keychain
+        working-directory: app
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_PROVISIONING_PROFILES: ${{ secrets.APPLE_PROVISIONING_PROFILES }}
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
-        run: scripts/ci-keychain.sh setup
+        run: '"$KIT/ci-keychain.sh" setup'
 
       # Each configured method separately: notary-auth.sh uses only the first complete one, so a
       # broken fallback would otherwise stay unnoticed until the day it is needed.
       - name: Validate every configured notarization method
+        working-directory: app
         run: |
           set -euo pipefail
-          source scripts/lib/common.sh
-          source scripts/lib/notary-auth.sh
+          source "$KIT/lib/common.sh"
+          source "$KIT/lib/notary-auth.sh"
           checked=0
           if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
             ( unset APPLE_ID APPLE_PASSWORD NOTARY_PROFILE; notary_auth_init; notary_check )
@@ -122,21 +182,23 @@ jobs:
           ok "$checked notarization method(s) accepted"
 
       - name: Toolchain and identity preflight
-        run: scripts/doctor.sh preflight --skip git,gh,sparkle,appcast,notary
+        working-directory: app
+        run: '"$KIT/doctor.sh" preflight --skip git,gh,sparkle,appcast,notary'
 
       - name: Tap token
-        if: vars.TAP_REPO != ''
+        if: inputs.tap_repo != ''
         env:
           GH_TOKEN: ${{ secrets.TAP_TOKEN }}
-          TAP_REPO: ${{ vars.TAP_REPO }}
-          TAP_WORKFLOW: ${{ vars.TAP_WORKFLOW }}
+          TAP_REPO: ${{ inputs.tap_repo }}
+          TAP_WORKFLOW: ${{ inputs.tap_workflow }}
         run: |
           set -euo pipefail
-          [[ -n "$GH_TOKEN" ]] || { echo "::error::TAP_REPO is set but the TAP_TOKEN secret is empty"; exit 1; }
-          [[ -n "$TAP_WORKFLOW" ]] || { echo "::error::TAP_REPO is set but TAP_WORKFLOW is empty"; exit 1; }
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::tap_repo is set but the TAP_TOKEN secret is empty"; exit 1; }
+          [[ -n "$TAP_WORKFLOW" ]] || { echo "::error::tap_repo is set but tap_workflow is empty"; exit 1; }
           gh workflow view "$TAP_WORKFLOW" -R "$TAP_REPO" > /dev/null
           echo "TAP_TOKEN can read $TAP_REPO/$TAP_WORKFLOW (dispatch needs Contents: write as well)"
 
       - name: Remove temporary keychain
         if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
-        run: scripts/ci-keychain.sh cleanup
+        working-directory: app
+        run: '"$KIT/ci-keychain.sh" cleanup'

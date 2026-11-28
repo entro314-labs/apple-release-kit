@@ -1,0 +1,447 @@
+# Reusable notarized macOS release (workflow_call): builds, signs, notarizes and publishes the
+# commit release-kit tagged, by running scripts/release.sh one step at a time. The same pipeline
+# runs locally; this workflow only adds the runner, the keychain and the secrets.
+#
+#   resolve tag + SHA -> (self-hosted: trust guard) -> check out the app at that SHA and this kit
+#   at the SHA the caller pinned -> load release.env -> Xcode -> keychain -> release.sh
+#   preflight, bump, notes, build, verify-app, notarize-app, dmg, notarize-dmg, sparkle-sign ->
+#   keychain cleanup -> github-release -> appcast (Sparkle) -> verify-published -> tap dispatch
+#   -> rollback (only while no feed item points at the release) -> failure issue.
+#
+# One step per release.sh call: each step gets only the secrets it needs (the app's build never
+# sees GH_TOKEN or the Sparkle key) and its own timeout. Notes come from the annotated tag
+# (RELEASE_NOTES_REVIEWED=1): a lightweight tag stops the run at the notes gate.
+#
+# Caller (in the app repository):
+#   on: { push: { tags: ['v*'] } }
+#   permissions: { contents: read }
+#   jobs:
+#     release:
+#       permissions: { contents: write, issues: write }
+#       uses: entro314-labs/apple-release-kit/.github/workflows/release.yml@<commit sha>
+#       secrets: inherit        # or name them: see the secrets below
+#
+# Sparkle apps need APPCAST_PUBLISH_CMD in release.env (the checkout is a detached tag, so the
+# feed cannot be pushed to a branch from here); it gets APPCAST_PUBLISH_TOKEN in its environment.
+name: macOS release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to release (TAG_PREFIX + version); defaults to the pushed tag. Never created here.
+        type: string
+        default: ''
+      macos_runner:
+        description: >-
+          Runner label. Default: GitHub-hosted macos-26. A self-hosted label (e.g. one Apple
+          Silicon machine) builds only commits already on the default branch, and with
+          APPLE_CERTIFICATE unset signs with the identity in its login keychain (ci-keychain.sh
+          keychain mode, APPLE_SIGNING_IDENTITY from release.env). Never on a public repository
+          whose workflows run for fork pull requests.
+        type: string
+        default: macos-26
+      environment:
+        description: Deployment environment holding the release secrets (add required reviewers there)
+        type: string
+        default: release
+      release_env:
+        description: Path of release.env in the app repository
+        type: string
+        default: release.env
+      build_number:
+        description: CFBundleVersion override (default - newest feed build + 1 with Sparkle, else commits + BUILD_NUMBER_OFFSET)
+        type: string
+        default: ''
+      xcode_path:
+        description: Xcode.app to use (e.g. /Applications/Xcode_26.1.app); default - the runner's selected Xcode
+        type: string
+        default: ''
+      xcode_min_major:
+        description: Fail when the Xcode major version is lower than this
+        type: string
+        default: ''
+      tap_repo:
+        description: OWNER/REPO of a Homebrew tap (or any repo) to notify by repository_dispatch when this release becomes Latest
+        type: string
+        default: ''
+      tap_workflow:
+        description: Workflow file in tap_repo that handles the dispatch (e.g. update-cask.yml); its run is awaited
+        type: string
+        default: ''
+      tap_event:
+        description: repository_dispatch event type
+        type: string
+        default: app-release
+    secrets:
+      APPLE_CERTIFICATE:
+        description: base64 .p12 with the Developer ID Application (and Installer) identity; unset - keychain mode
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_PROVISIONING_PROFILES:
+        description: base64 .provisionprofile blobs, whitespace-separated (restricted entitlements)
+        required: false
+      APPLE_API_KEY_BASE64:
+        description: base64 App Store Connect API key (.p8) for notarytool
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      SPARKLE_PRIVATE_KEY:
+        description: Sparkle EdDSA private key (generate_keys -x); Sparkle apps only
+        required: false
+      APPCAST_PUBLISH_TOKEN:
+        description: Passed to APPCAST_PUBLISH_CMD as APPCAST_PUBLISH_TOKEN (Sparkle apps only)
+        required: false
+      TAP_TOKEN:
+        description: Token for tap_repo (Contents read/write + Actions read)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ${{ inputs.macos_runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 180
+    concurrency:
+      group: macos-release-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+      # Never cancel a release half-way through an upload.
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_ENV: ${{ github.workspace }}/app/${{ inputs.release_env }}
+      KIT: ${{ github.workspace }}/kit/scripts
+      # Below the 60-minute step timeouts, so notarytool stops first and leaves its resume hint.
+      NOTARY_TIMEOUT: 50m
+      # Key ID and issuer identify the App Store Connect key; the .p8 itself (written by
+      # ci-keychain.sh) is the secret. Every step sees them, so no script finds half a key.
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+    steps:
+      - name: Resolve the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z._-]*[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::'$TAG' is not a release tag (TAG_PREFIX + version)"; exit 1; }
+          # Every later step uses this SHA, never the tag name: a tag moved during the run cannot
+          # swap the code after the trust guard.
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          {
+            echo "TAG_SHA=$tag_sha"
+            # Outside the checkout: release.sh state, logs and artifacts.
+            echo "RELEASE_DIR=$RUNNER_TEMP/macos-release"
+          } >> "$GITHUB_ENV"
+          echo "release $TAG at $tag_sha"
+
+      # A self-hosted runner keeps state between jobs: only build commits that already reached the
+      # default branch, checked before any code from the tag runs on the machine.
+      - name: Trust guard (self-hosted)
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$TAG_SHA...$default_branch" --jq .status)"
+          case "$status" in
+            identical|ahead) echo "tag $TAG ($TAG_SHA) is on $default_branch" ;;
+            *) echo "::error::tag $TAG ($TAG_SHA) is not on $default_branch (compare status: $status); refusing to build it on a self-hosted runner"; exit 1 ;;
+          esac
+
+      # Full history: without Sparkle the build number counts commits, and release.sh finds the
+      # previous tag for the compare link. persist-credentials: false keeps the token off disk.
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG_SHA }}
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+
+      - name: Check out the kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+
+      # The notes live in the annotated tag object; make sure the local tag is that object and
+      # still points at the guarded SHA.
+      - name: Fetch the annotated tag
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --quiet --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          [[ "$(git rev-parse "$TAG^{commit}")" == "$TAG_SHA" ]] \
+            || { echo "::error::tag $TAG no longer points at $TAG_SHA"; exit 1; }
+          [[ "$(git cat-file -t "$TAG")" == tag ]] \
+            || echo "::warning::$TAG is a lightweight tag: it carries no notes, so the notes gate will stop the run (tag with release-kit)"
+
+      - name: Load release configuration
+        working-directory: app
+        run: |
+          set -euo pipefail
+          source "$KIT/lib/common.sh"
+          [[ -f "$RELEASE_ENV" ]] || die "$RELEASE_ENV not found"
+          load_env "$RELEASE_ENV"
+          require_vars APP_NAME APPLE_TEAM_ID
+          if [[ -n "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" && -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
+            die "Sparkle feed without APPCAST_PUBLISH_CMD: CI checks out a detached tag and cannot push the feed to a branch; set APPCAST_PUBLISH_CMD or release locally with scripts/release.sh"
+          fi
+          prefix="${TAG_PREFIX:-v}"
+          [[ "$TAG" == "$prefix"* ]] || die "tag $TAG does not start with TAG_PREFIX '$prefix'"
+          echo "RELEASE_VERSION=${TAG#"$prefix"}" >> "$GITHUB_ENV"
+          # ci-keychain.sh reads the environment only.
+          for key in APPLE_TEAM_ID APPLE_SIGNING_IDENTITY APPLE_INSTALLER_SIGNING_IDENTITY; do
+            if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
+          done
+
+      - name: Select Xcode
+        env:
+          XCODE_PATH: ${{ inputs.xcode_path }}
+          XCODE_MIN_MAJOR: ${{ inputs.xcode_min_major }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$XCODE_PATH" ]]; then
+            [[ -d "$XCODE_PATH/Contents/Developer" ]] \
+              || { echo "::error::xcode_path '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1; }
+            # DEVELOPER_DIR, not sudo xcode-select: per job, no machine-wide change.
+            export DEVELOPER_DIR="$XCODE_PATH/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          ver="$(xcodebuild -version)"; ver="${ver%%$'\n'*}"; major="${ver#Xcode }"; major="${major%%.*}"
+          echo "$ver"
+          if [[ -n "$XCODE_MIN_MAJOR" ]] && (( major < XCODE_MIN_MAJOR )); then
+            echo "::error::$ver is older than the required Xcode $XCODE_MIN_MAJOR; set xcode_path"; exit 1
+          fi
+
+      - name: Signing keychain
+        id: keychain
+        working-directory: app
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILES: ${{ secrets.APPLE_PROVISIONING_PROFILES }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: '"$KIT/ci-keychain.sh" setup'
+
+      # git is "skipped": the checkout is a detached tag, already guarded above. Everything else
+      # (toolchain, identity, notary, gh, feed, Sparkle key) runs.
+      - name: Preflight
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          # ls-remote of the tag needs credentials on a private repository; nothing reaches disk.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          "$KIT/release.sh" run "$RELEASE_VERSION" --only preflight --skip-checks git
+
+      - name: Build number and notes
+        working-directory: app
+        env:
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+          RELEASE_NOTES_REVIEWED: '1'
+        run: |
+          set -euo pipefail
+          v="$RELEASE_VERSION"; build=()
+          if [[ -n "$BUILD_NUMBER_INPUT" ]]; then build=(--build "$BUILD_NUMBER_INPUT"); fi
+          "$KIT/release.sh" run "$v" --only bump ${build[@]+"${build[@]}"}
+          "$KIT/release.sh" run "$v" --only notes
+
+      - name: Build
+        timeout-minutes: 60
+        working-directory: app
+        run: |
+          set -euo pipefail
+          v="$RELEASE_VERSION"
+          "$KIT/release.sh" run "$v" --only build
+          "$KIT/release.sh" run "$v" --only verify-app
+
+      - name: Notarize the app
+        timeout-minutes: 60
+        working-directory: app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only notarize-app'
+
+      - name: DMG
+        working-directory: app
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only dmg'
+
+      - name: Notarize the DMG
+        timeout-minutes: 60
+        working-directory: app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only notarize-dmg'
+
+      - name: Checksum (and Sparkle signature)
+        working-directory: app
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only sparkle-sign'
+
+      # Signing is finished: drop the keychain (or the .p8) before anything is published.
+      - name: Remove the signing keychain
+        if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
+        working-directory: app
+        run: '"$KIT/ci-keychain.sh" cleanup'
+
+      - name: Keep notarization and build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/macos-release/*/logs
+            ${{ runner.temp }}/macos-release/*/notary-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: GitHub release
+        id: github_release
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          "$KIT/release.sh" run "$RELEASE_VERSION" --only github-release
+
+      - name: Feed
+        id: appcast
+        working-directory: app
+        env:
+          APPCAST_PUBLISH_TOKEN: ${{ secrets.APPCAST_PUBLISH_TOKEN }}
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only appcast'
+
+      - name: Verify the published release
+        id: verify_published
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$KIT/release.sh" run "$RELEASE_VERSION" --only verify-published'
+
+      - name: Release state
+        working-directory: app
+        run: |
+          set -euo pipefail
+          vars="$RELEASE_DIR/$TAG/state/vars"
+          {
+            echo "IS_LATEST=$(cat "$vars/latest")"
+            echo "DMG_NAME=$(basename "$(cat "$vars/dmg")")"
+            echo "DMG_SHA256=$(cat "$vars/sha256")"
+          } >> "$GITHUB_ENV"
+
+      # Optional: tell a Homebrew tap (or any downstream repo) about the release and wait for its run.
+      - name: Dispatch tap update and wait for it
+        if: inputs.tap_repo != '' && env.IS_LATEST == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP_REPO: ${{ inputs.tap_repo }}
+          TAP_WORKFLOW: ${{ inputs.tap_workflow }}
+          TAP_EVENT: ${{ inputs.tap_event }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::tap_repo is set but the TAP_TOKEN secret is empty"; exit 1; }
+          [[ -n "$TAP_WORKFLOW" ]] || { echo "::error::tap_repo is set but tap_workflow is empty"; exit 1; }
+          list_runs() {
+            gh run list -R "$TAP_REPO" --workflow "$TAP_WORKFLOW" --event repository_dispatch \
+              --limit 50 --json databaseId --jq '.[].databaseId'
+          }
+          # Remember the runs that exist now; the first new one is ours (no clock comparison).
+          before="$(list_runs)"
+          dispatched=0
+          for attempt in 1 2 3; do
+            if gh api "repos/$TAP_REPO/dispatches" -f event_type="$TAP_EVENT" \
+                 -f "client_payload[tag]=$TAG" -f "client_payload[version]=$RELEASE_VERSION" \
+                 -f "client_payload[asset]=$DMG_NAME" -f "client_payload[sha256]=$DMG_SHA256" \
+                 -f "client_payload[repository]=$GITHUB_REPOSITORY"; then
+              dispatched=1; break
+            fi
+            sleep $((attempt * 10))
+          done
+          (( dispatched )) || { echo "::error::repository_dispatch to $TAP_REPO failed 3 times"; exit 1; }
+          run_id=""
+          for _ in $(seq 1 36); do
+            for id in $(list_runs); do
+              if ! grep -qx "$id" <<<"$before"; then run_id="$id"; break 2; fi
+            done
+            sleep 5
+          done
+          [[ -n "$run_id" ]] || { echo "::error::no $TAP_WORKFLOW run appeared in $TAP_REPO within 3 minutes"; exit 1; }
+          echo "tap run: $GITHUB_SERVER_URL/$TAP_REPO/actions/runs/$run_id"
+          if ! gh run watch -R "$TAP_REPO" "$run_id" --exit-status --interval 15; then
+            gh run view -R "$TAP_REPO" "$run_id" --log-failed || true
+            echo "::error::tap run $run_id failed; the release itself is published and verified"; exit 1
+          fi
+
+      # Only when the published release failed its own checks and no feed item points at it yet:
+      # unpublishing under a live feed item would break every update.
+      - name: Roll back (unpublish to draft)
+        id: rollback
+        if: >-
+          failure() && steps.github_release.outcome == 'success' &&
+          steps.verify_published.outcome != 'success' && steps.appcast.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=true
+          echo "::warning::release $TAG reverted to draft; its assets are kept for inspection"
+
+      - name: Open or update the release-failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOMES: "github-release=${{ steps.github_release.outcome }} appcast=${{ steps.appcast.outcome }} verify-published=${{ steps.verify_published.outcome }} rollback=${{ steps.rollback.outcome }}"
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="Release $TAG failed: $url
+          Step outcomes: $OUTCOMES
+          A draft release stays hidden from users; fix the cause and re-run the workflow."
+          gh label create release-alert --color B60205 --description "Automated release failure" --force
+          existing="$(gh issue list --label release-alert --state open --search "$TAG in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Release failed: $TAG" --label release-alert --body "$body"
+          fi

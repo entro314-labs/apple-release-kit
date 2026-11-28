@@ -104,7 +104,7 @@ Several files feed more than one theme (e.g. `deployment.md`, `README.md`, `dist
 | `scripts/build-app.sh`, `templates/ExportOptions-developer-id.plist` | Makefile, build-release-assets.sh, swift-build.md, SKILL 7.md, sign-and-notarize 4.sh, release-readiness.sh, macos-build-notarized-dmg.sh, release_direct.sh |
 | `scripts/doctor.sh` | preflight.sh, release-doctor.sh, release-readiness.sh, v0.1-release-readiness.md, deployment.md, notarized-github-runner-workflow.md |
 | `scripts/release.sh`, `scripts/appcast.py`, `release.env.example` | release 6.sh, README.md, release 2.sh, release 4.sh, release 5.sh, release.sh, release_direct.sh, create-release.sh, build_sign_notarize_release.sh, deployment.md |
-| `scripts/ci-keychain.sh`, `ci/release.yml`, `ci/preflight.yml` | release-notarized.yml, release-notarized-selfhosted.yml, release-preflight.yml, ci-sign-macos.sh, macos-release-embed.sh, github-setup.md, SIGNING.md, notarized-github-runner-workflow.md |
+| `scripts/ci-keychain.sh`, `.github/workflows/release.yml`, `.github/workflows/preflight.yml` | release-notarized.yml, release-notarized-selfhosted.yml, release-preflight.yml, ci-sign-macos.sh, macos-release-embed.sh, github-setup.md, SIGNING.md, notarized-github-runner-workflow.md |
 | `guides/01`, `guides/02`, `templates/entitlements-developer-id.plist` | SIGNING.md, CODE_SIGNING.md, SKILL 12.md, distribution.md, README.md + all T1 scripts |
 | `guides/03` | all T2 scripts, deployment-playbook.md, README.md, release.sh, Makefile.common |
 | `guides/04`, `guides/05` | all T3 scripts, README.md, deployment.md, direct-distribution.md |

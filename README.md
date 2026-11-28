@@ -30,7 +30,7 @@ Script interfaces: `CONTRACT.md`.
 | `scripts/appcast.py` | Sparkle appcast insert / max-build / check |
 | `scripts/ci-keychain.sh` | temporary CI keychain setup/cleanup |
 | `scripts/lib/` | `common.sh` helpers, `notary-auth.sh` credential resolver |
-| `ci/release.yml`, `ci/preflight.yml` | GitHub Actions release and secrets preflight |
+| `.github/workflows/release.yml`, `preflight.yml` | reusable (`workflow_call`) release and secrets preflight; the release runs `scripts/release.sh` step by step. `lint.yml` checks this repository |
 | `templates/` | ExportOptions (developer-id, app-store), entitlements (developer-id, app-store), DMG AppleScript |
 | `release.env.example` | every variable the scripts read, documented; secrets and `RELEASE_ENV` as commented environment-only entries |
 | `tests/run-all.sh` | offline regression suite (stubs for codesign/xcrun/gh/xcodebuild; no credentials, no network) |

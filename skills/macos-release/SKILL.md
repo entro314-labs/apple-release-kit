@@ -35,7 +35,8 @@ verify         scripts/doctor.sh verify <downloaded zip/dmg>            (what us
 ```
 `scripts/release.sh run` runs all of it for the commit release-kit tagged (version and notes from the
 tag), resumable (`--from`, `--only`, `--dry-run`, `status`).
-CI: `ci/release.yml` + `scripts/ci-keychain.sh`; validate secrets first with `ci/preflight.yml`.
+CI: the reusable `ci/release.yml` (this kit's `.github/workflows/`) runs `release.sh` step by step with
+`scripts/ci-keychain.sh`; validate secrets first with `ci/preflight.yml`.
 
 ## 3. Rules that break releases when ignored
 

@@ -8,12 +8,21 @@
 - `prepare-ios.sh` for Capacitor, Expo, React Native and plain Xcode projects.
 - `upload-app-store.sh`: validate and upload an .ipa/.pkg with altool, waiting for processing.
 - `build-app.sh --source` to name the workspace or project explicitly.
+- `lint.yml`: actionlint, zizmor and shellcheck on every push, and the offline tests on macOS.
 - `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
   the login keychain (the self-hosted convention), creating no keychain and leaving the search
   list alone; first tests for ci-keychain.sh.
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- **Breaking:** the CI workflows are reusable (`workflow_call`) in `.github/workflows/` (`ci/` is
+  gone): app repositories call them pinned to a commit SHA instead of copying them and the
+  scripts. The release workflow runs `release.sh` one step at a time, so CI and local releases
+  are one pipeline: CI now ships the DMG and `<dmg>.sha256` (no ZIP, no SHA256SUMS.txt), takes the
+  notes from the tag (no CHANGELOG gate), numbers builds like release.sh, supports Sparkle apps
+  (with APPCAST_PUBLISH_CMD and the SPARKLE_PRIVATE_KEY secret) and self-hosted keychain mode,
+  and drops `replace_assets` (published bytes are never replaced). Inputs replace repository
+  variables (`macos_runner`, `environment`, `xcode_path`, `tap_repo`, …).
 - release.sh also releases apps without Sparkle (APPCAST_URL and SPARKLE_PUBLIC_KEY unset): the
   same pipeline without the feed, build number = commits up to the tag + BUILD_NUMBER_OFFSET (a
   shallow clone is refused). ARCHIVE_DIR is optional. The GitHub release is marked Latest only

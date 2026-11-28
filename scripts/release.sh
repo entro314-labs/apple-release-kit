@@ -506,7 +506,11 @@ step_github_release() {
     fi
     tagc="$(remote_tag_commit "$TAG")"
     [[ "$tagc" == "$commit" ]] || die "tag $TAG points at '${tagc:-nothing}', expected $commit"
-    curl -fsIL --retry 5 --retry-delay 5 -o /dev/null "$url" || die "enclosure URL does not resolve: $url"
+    # The feed points updaters at this URL anonymously; without a feed, a private repository's
+    # assets are only reachable through gh (verify-published downloads them that way).
+    if (( SPARKLE )); then
+        curl -fsIL --retry 5 --retry-delay 5 -o /dev/null "$url" || die "enclosure URL does not resolve: $url"
+    fi
     var_set enclosure "$url"
     ok "published $TAG → $url"
 }
@@ -571,8 +575,13 @@ step_verify_published() {
     vdir="$WORK/verify"; rm -rf "$vdir"; mkdir -p "$vdir"
     dl="$vdir/$(basename "$dmg")"
 
-    # What users download, unauthenticated, from the public URL.
-    curl -fsSL --retry 5 --retry-delay 5 -o "$dl" "$url" || die "cannot download $url"
+    if (( SPARKLE )); then
+        # What updaters download, unauthenticated, from the URL in the feed.
+        curl -fsSL --retry 5 --retry-delay 5 -o "$dl" "$url" || die "cannot download $url"
+    else
+        gh release download "$TAG" --repo "$GH_REPO" --pattern "$(basename "$dmg")" --dir "$vdir" --clobber >&2 \
+            || die "cannot download $(basename "$dmg") from release $TAG"
+    fi
     [[ "$(sha256_of "$dl")" == "$sha" ]] || die "published bytes differ from the signed DMG (sha256)"
     [[ "$(stat -f%z "$dl")" == "$len" ]] || die "published length differs from the signed length"
     "$HERE/doctor.sh" verify "$dl" --version "$VERSION" --build "$build" --sha256 "$sha" >&2 \
