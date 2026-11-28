@@ -757,6 +757,25 @@ verify_app() {
       ok "$label: spctl accepted ($(printf '%s\n' "$out" | sed -n 's/^source=//p'))"
     else gate "$ALLOW_UNNOTARIZED" "$label: Gatekeeper rejects it"; indent "$out" 3; fi
   fi
+  # syspolicy_check distribution (macOS 14+): Gatekeeper, XProtect, profiles and the ticket, as the
+  # system decides at launch. Not for an app inside a pkg (the ticket belongs to the pkg).
+  if [[ "$staple" == 1 ]]; then
+    local findings level short detail
+    rc=0; findings="$(syspolicy_findings distribution "$app")" || rc=$?
+    if (( rc == 2 )); then info "$label: syspolicy_check not available (macOS 14+)"
+    elif [[ -z "$findings" ]]; then ok "$label: syspolicy_check distribution"
+    else
+      while IFS=$'\t' read -r level short detail; do
+        [[ -n "$level" ]] || continue
+        case "$short:$level" in
+          "Notary Ticket Missing:"*) gate "$ALLOW_UNNOTARIZED" "$label: syspolicy_check: $short" ;;
+          "Adhoc Signed App:"*) gate "$ALLOW_ADHOC" "$label: syspolicy_check: $short" ;;
+          *:Warning) soft "$label: syspolicy_check: $short: $detail" ;;
+          *) bad "$label: syspolicy_check $level: $short: $detail" ;;
+        esac
+      done <<<"$findings"
+    fi
+  fi
   rc=0; out="$(codesign --verify --check-notarization -R=notarized "$app" 2>&1)" || rc=$?
   if (( rc == 0 )); then ok "$label: online notarization check"
   else gate "$ALLOW_UNNOTARIZED" "$label: online notarization check failed (not notarized, or no network)"; indent "$out" 2; fi

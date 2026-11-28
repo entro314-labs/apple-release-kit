@@ -49,3 +49,7 @@ check "ad-hoc signature: refused before any submission"
 run env APPLE_API_KEY=ABC123 NOTARY_PROFILE=TestProfile FAKE_DEVID=1 "$SH" "$SCRIPTS/notarize.sh" "$D/adhoc/TestApp.app" --log-dir "$D/adhoc/logs"
 [[ $RC == 1 && "$ERR" == *"incomplete API key credentials, missing: APPLE_API_KEY_PATH"* ]]
 check "partial API key next to a profile: hard error, no fall-through"
+mkdir -p "$D/sysp"; ditto "$APP" "$D/sysp/TestApp.app"; : > "$CALLS"
+run env FAKE_DEVID=1 NOTARY_PROFILE=TestProfile STUB_SYSPOLICY=fatal "$SH" "$SCRIPTS/notarize.sh" "$D/sysp/TestApp.app" --log-dir "$D/sysp/logs"
+[[ $RC == 1 && "$ERR" == *"XProtect Match"* && "$ERR" == *"the notary service would reject"* ]] && ! grep -q "^notarytool submit" "$CALLS"
+check "syspolicy_check notary-submission: a Fatal finding stops before anything is submitted"

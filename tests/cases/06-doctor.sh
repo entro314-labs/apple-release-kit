@@ -35,6 +35,12 @@ echo tampered >> "$D/tgz-tampered/$(basename "$APP")/Contents/Resources/data.txt
 run "$SH" "$SCRIPTS/doctor.sh" verify "$D/Tampered.app.tar.gz" "${ALLOW[@]}" --no-smoke
 [[ $RC == 1 && "$ERR" == *"sealed resource"* ]]
 check "a tampered app inside an .app.tar.gz fails on the seal"
+run env STUB_SYSPOLICY=fatal "$SH" "$SCRIPTS/doctor.sh" verify "$APP" "${ALLOW[@]}" --no-smoke
+[[ $RC == 1 && "$ERR" == *"syspolicy_check Fatal: XProtect Match"* ]]
+check "syspolicy_check distribution: a Fatal finding fails even with the allow flags"
+run "$SH" "$SCRIPTS/doctor.sh" verify "$APP" "${ALLOW[@]}" --no-smoke
+[[ $RC == 0 && "$ERR" == *"syspolicy_check: Notary Ticket Missing (allowed by flag)"* ]]
+check "syspolicy_check distribution: the missing ticket follows --allow-unnotarized"
 if [[ -n "${DMG_FIXTURE:-}" && -f "${DMG_FIXTURE:-}" ]]; then
   run "$SH" "$SCRIPTS/doctor.sh" verify "$DMG_FIXTURE" "${ALLOW[@]}" --no-smoke
   [[ $RC == 0 ]]

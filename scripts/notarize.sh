@@ -78,6 +78,21 @@ preflight_code() {
     || die "not signed with a Developer ID Application certificate: $p (leaf: ${SIG_AUTH:-ad-hoc}, team: ${SIG_TEAM:-none})"
   (( SIG_TS )) || die "no secure timestamp (codesign --timestamp): $p"
   (( SIG_RT )) || die "hardened runtime off (codesign --options runtime): $p"
+  # Apple's own pre-submission checks, when this macOS has them: a rejection found here costs
+  # seconds instead of a round trip to the notary service.
+  if [[ -d "$p" ]]; then
+    local findings rc=0 level short detail fatal=0
+    findings="$(syspolicy_findings notary-submission "$p")" || rc=$?
+    if (( rc == 2 )); then return 0; fi
+    while IFS=$'\t' read -r level short detail; do
+      [[ -n "$level" ]] || continue
+      case "$level" in
+        Warning) warn "syspolicy_check: $short: $detail" ;;
+        *) printf 'syspolicy_check %s: %s: %s\n' "$level" "$short" "$detail" >&2; fatal=1 ;;
+      esac
+    done <<<"$findings"
+    (( ! fatal )) || die "syspolicy_check notary-submission: the notary service would reject $p"
+  fi
 }
 
 

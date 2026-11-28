@@ -15,6 +15,9 @@
   capability check, archive and export the .ipa, validate or upload to TestFlight; version from the
   tag, build number = commits + BUILD_NUMBER_OFFSET. ci-keychain.sh installs iOS profiles as
   .mobileprovision.
+- Apple's `syspolicy_check` (macOS 14+, skipped where absent): `notary-submission` in notarize.sh
+  before anything is uploaded, `distribution` (Gatekeeper, XProtect, profiles, ticket) in
+  `doctor.sh verify`.
 - `lint.yml`: actionlint, zizmor and shellcheck on every push, and the offline tests on macOS.
 - `ci-keychain.sh` keychain mode: with APPLE_CERTIFICATE unset it uses APPLE_SIGNING_IDENTITY from
   the login keychain (the self-hosted convention), creating no keychain and leaving the search

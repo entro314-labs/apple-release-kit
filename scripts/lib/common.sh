@@ -212,6 +212,26 @@ team_api_key() {
   return 0
 }
 
+# syspolicy_findings MODE PATH — Apple's own pre-notarization (MODE notary-submission) or launch
+# (MODE distribution: Gatekeeper, XProtect, profiles, ticket) checks of an app, from syspolicy_check
+# (macOS 14+). Prints one "LEVEL<TAB>SHORT<TAB>DETAIL" line per finding (LEVEL: Fatal, Error,
+# Warning); nothing when the app passes. Returns 2 when syspolicy_check is not available.
+syspolicy_findings() {
+  local out
+  command -v syspolicy_check >/dev/null 2>&1 || return 2
+  out="$(syspolicy_check "$1" "$2" --json 2>/dev/null)" || true
+  python3 -c '
+import json, sys
+text = sys.argv[1]
+start = text.find("{")
+if start < 0:
+    sys.exit(0)
+for f in json.loads(text[start:]).get("output", []):
+    print("%s\t%s\t%s" % (f.get("SyspolicyCheckErrorLevel", "Error"), f.get("SyspolicyCheckShortError", "?"),
+                          f.get("SyspolicyCheckLongError", "").replace("\t", " ").replace("\n", " ")))
+' "$out"
+}
+
 # artifact_kind PATH — app | dmg | pkg | zip | tarball | macho | unknown
 artifact_kind() {
   case "$1" in
