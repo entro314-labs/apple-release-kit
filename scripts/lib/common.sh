@@ -90,6 +90,20 @@ version_gt() {
   (( _C > 0 ))
 }
 
+# is_newest VERSION PREFIX — reads tag names, one per line, on stdin: true when none of them (PREFIX
+# stripped) is a newer version than VERSION. Decides GitHub's "Latest": a backport or an older tag
+# re-released must not take releases/latest (or move a Homebrew cask backwards).
+is_newest() {
+  local v="$1" p="$2" t
+  while IFS= read -r t; do
+    [[ -n "$t" ]] || continue
+    t="${t#"$p"}"
+    [[ "$t" != "$v" ]] || continue
+    if version_gt "$t" "$v"; then return 1; fi
+  done
+  return 0
+}
+
 # require_vars NAME... — die listing every unset/empty variable at once.
 require_vars() {
   local v missing=()

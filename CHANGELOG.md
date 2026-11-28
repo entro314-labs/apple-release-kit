@@ -14,6 +14,10 @@
 - `doctor.sh verify` accepts a Tauri updater `.app.tar.gz` and checks the app inside.
 
 ### Changed
+- release.sh also releases apps without Sparkle (APPCAST_URL and SPARKLE_PUBLIC_KEY unset): the
+  same pipeline without the feed, build number = commits up to the tag + BUILD_NUMBER_OFFSET (a
+  shallow clone is refused). ARCHIVE_DIR is optional. The GitHub release is marked Latest only
+  when no published stable release is newer.
 - **Breaking:** `release.sh run` builds the commit release-kit tagged. The version comes from the
   tag at HEAD (`VERSION` is optional and must name that tag), the release notes are seeded from
   the tag's annotation instead of CHANGELOG.md (`CHANGELOG_FILE` is gone), a prerelease tag

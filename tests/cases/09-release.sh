@@ -142,6 +142,21 @@ run "$SH" "$REL" run --dry-run --from verify-published
 [[ $RC == 1 && "$ERR" == *"no release tag at HEAD"* ]]
 check "without VERSION, a HEAD past the tag is refused (name the version to resume)"
 git -C "$REPO" reset -q --hard HEAD~1
+# Without Sparkle (no APPCAST_URL/SPARKLE_PUBLIC_KEY): same pipeline, no feed. The build number is
+# the commit count + BUILD_NUMBER_OFFSET, the same for this commit everywhere.
+grep -vE '^(APPCAST_URL|APPCAST_FILE|SPARKLE_[A-Z_]+|ARCHIVE_DIR)=' "$REPO/release.env" > "$D/nosparkle.env"
+printf 'RELEASE_DIR=build/release-nosparkle\nBUILD_NUMBER_OFFSET=100\n' >> "$D/nosparkle.env"
+NW="$REPO/build/release-nosparkle/v1.1.0"
+run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" "$SH" "$REL" run --dry-run --skip-notarize --env "$D/nosparkle.env"
+[[ $RC == 0 && "$(last_line "$OUT")" == "$NW/dryrun/Test-App-1.1.0.dmg" && \
+   "$(cat "$NW/state-dryrun/vars/build")" == "$(( $(git -C "$REPO" rev-list --count HEAD) + 100 ))" && \
+   -f "$NW/dryrun/Test-App-1.1.0.dmg.sha256" && ! -e "$NW/state-dryrun/vars/sig" && ! -e "$NW/dryrun/appcast-preview.xml" && \
+   "$ERR" == *"no Sparkle feed configured"* ]]
+check "no Sparkle: rehearsal passes; build = commits + offset; sha256 written; no EdDSA signature, no feed"
+git clone -q --depth 1 "file://$REPO" "$D/shallow" && git -C "$D/shallow" fetch -q --depth 1 origin tag v1.1.0
+( cd "$D/shallow" && env RELEASE_NOTES_REVIEWED=1 "$SH" "$REL" run 1.1.0 --dry-run --only bump --env "$D/nosparkle.env" ) > "$D/shallow.out" 2>&1; rc=$?
+[[ $rc == 1 ]] && grep -q "shallow clone" "$D/shallow.out"
+check "no Sparkle: a shallow clone is refused instead of numbering the build from a partial history"
 run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only bump --build 12
 [[ $RC == 0 && "$(cat "$W/state-dryrun/vars/build")" == 12 && -f "$W/state-dryrun/bump.done" && ! -e "$W/state-dryrun/build.done" && ! -e "$W/state-dryrun/appcast.done" ]]
 check "--only bump clears every later marker: no feed item for a build the DMG does not hold"

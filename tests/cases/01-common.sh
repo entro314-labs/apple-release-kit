@@ -87,3 +87,10 @@ check "team_api_key dies when the .p8 is missing"
 run env DEVELOPER_DIR="$D/no-xcode" "$SH" -c 'source "$1"; find_developer_dir; echo "rc=$?"' _ "$COMMON"
 [[ "$OUT" == "rc=1" ]]
 check "find_developer_dir: a DEVELOPER_DIR without xcodebuild is refused, not replaced"
+run "$SH" -c 'source "$1"; a=no; b=no; c=no
+  is_newest 1.2.0 v <<< $'"'"'v1.1.0\nv1.2.0\nv1.2.0-rc.1'"'"' && a=yes
+  is_newest 1.1.5 v <<< $'"'"'v1.1.0\nv1.2.0'"'"' && b=yes
+  is_newest 1.0.0 v < /dev/null && c=yes
+  echo "$a $b $c"' _ "$COMMON"
+[[ "$OUT" == "yes no yes" ]]
+check "is_newest: newest stable takes Latest; a backport does not; the first release does"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# release.sh — resumable release runner for a Developer ID + Sparkle macOS app.
+# release.sh — resumable release runner for a Developer ID macOS app, with or without Sparkle.
 #
 #   release.sh run [VERSION] [--from STEP | --only STEP] [--dry-run] [--skip-notarize]
 #                          [--build N] [--channel NAME] [--skip-checks LIST] [--env FILE]
@@ -21,12 +21,18 @@
 #   notarize-app     notarize.sh APP (zip, submit, staple the .app)
 #   dmg              make-dmg.sh from the stapled app, signed with APPLE_SIGNING_IDENTITY
 #   notarize-dmg     notarize.sh DMG (its own submission; staple the DMG)
-#   sparkle-sign     sign_update the exact bytes to publish; length + sha256 cross-checks
+#   sparkle-sign     sha256 and length of the exact bytes to publish; with Sparkle, sign_update them
+#                    and cross-check the signature
 #   github-release   draft release on the pushed tag (--verify-tag), upload, verify, publish (idempotent)
-#   appcast          appcast.py insert + check, then publish the feed
-#   verify-published download the public assets, compare sha256, sign_update --verify,
-#                    doctor.sh verify, poll the live feed for the new item
-#   archive          keep app, DMG, checksum, dSYMs and notes under ARCHIVE_DIR
+#   appcast          appcast.py insert + check, then publish the feed (Sparkle only)
+#   verify-published download the public assets, compare sha256, doctor.sh verify; with Sparkle,
+#                    sign_update --verify and poll the live feed for the new item
+#   archive          keep app, DMG, checksum, dSYMs and notes under ARCHIVE_DIR (when set)
+#
+# Sparkle is on when APPCAST_URL or SPARKLE_PUBLIC_KEY is set (then both, and APPCAST_FILE, are
+# required). The build number is the newest published feed build + 1 with Sparkle, else the
+# number of commits up to the tagged commit + BUILD_NUMBER_OFFSET: the same locally and in CI for
+# the same commit (a shallow clone is refused). --build N overrides both.
 #
 # --dry-run builds, signs and notarizes for real but publishes nothing (no gh writes, no
 # feed push, no archive) and keeps its markers in a separate state directory, so a later
@@ -80,7 +86,7 @@ EOF
 }
 
 # ------------------------------------------------------------------ state helpers --
-VERSION=""; FULL_VERSION=""; TAG=""; WORK=""; ART=""; STATE=""; LOGS=""; NOTES=""
+SPARKLE=0; VERSION=""; FULL_VERSION=""; TAG=""; WORK=""; ART=""; STATE=""; LOGS=""; NOTES=""
 DRY_RUN=0; SKIP_NOTARIZE=0; FROM_STEP=""; ONLY_STEP=""; BUILD_OVERRIDE=""; ENV_FILE=""; SKIP_CHECKS=""
 
 marker()    { printf '%s/%s.done' "$STATE" "$1"; }
@@ -175,21 +181,24 @@ json_field() {
 step_preflight() {
     case "$BUILD_KIND" in xcode|swiftpm) ;; *) die "BUILD_KIND must be xcode or swiftpm, got '$BUILD_KIND'" ;; esac
     need_cmd git gh python3 xmllint curl shasum ditto codesign xcrun hdiutil lipo openssl
-    [[ -n "$(find_sparkle_tool sign_update)" ]] || die "Sparkle sign_update not found: set SPARKLE_BIN to the directory holding it
+    if (( SPARKLE )); then
+        [[ -n "$(find_sparkle_tool sign_update)" ]] || die "Sparkle sign_update not found: set SPARKLE_BIN to the directory holding it
   (SwiftPM: find ~/Library/Developer/Xcode/DerivedData -path '*artifacts/sparkle/Sparkle/bin' -type d)"
+    fi
 
     # doctor.sh is the one preflight: release branch, clean and pushed tree, tag free or at HEAD
     # (release-kit tagged it), no published release (a draft is resumed), the feed (missing on a
     # first release) and the Sparkle key, whatever its source.
-    local skip=scripts
+    local skip=scripts feed=()
     [[ -z "$SKIP_CHECKS" ]] || skip="$skip,$SKIP_CHECKS"
+    (( SPARKLE )) && feed=(--appcast "$APPCAST_FILE")
     log "doctor.sh preflight"
-    "$HERE/doctor.sh" preflight --version "$FULL_VERSION" --public --appcast "$APPCAST_FILE" \
+    "$HERE/doctor.sh" preflight --version "$FULL_VERSION" --public ${feed[@]+"${feed[@]}"} \
         --remote "$GIT_REMOTE" --tag-prefix "$TAG_PREFIX" --skip "$skip" >&2 \
         || die "doctor.sh preflight reported failures (fix them, then re-run)"
     # The feed is published by pushing the current branch unless APPCAST_PUBLISH_CMD does it: a
     # detached HEAD (a CI tag checkout) would fail after the GitHub release is already public.
-    if [[ -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
+    if (( SPARKLE )) && [[ -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
         git symbolic-ref -q HEAD >/dev/null \
             || die "detached HEAD: the feed is published by pushing a branch; check out the release branch or set APPCAST_PUBLISH_CMD"
     fi
@@ -203,26 +212,35 @@ step_preflight() {
 }
 
 step_bump() {
-    local published="0" build
-    if [[ -f "$APPCAST_FILE" ]]; then
+    local published="0" build head tagc offset="${BUILD_NUMBER_OFFSET:-0}"
+    head="$(git rev-parse HEAD)"
+    tagc="$(git rev-parse "$TAG^{commit}")"
+    [[ "$tagc" == "$head" ]] || die "tag $TAG is at $tagc, not at HEAD ($head): check out the tagged commit"
+    if (( SPARKLE )) && [[ -f "$APPCAST_FILE" ]]; then
         run_child python3 "$HERE/appcast.py" max-build --appcast "$APPCAST_FILE"
         published="$CHILD_LAST"
     fi
     if [[ -n "$BUILD_OVERRIDE" ]]; then
         build="$BUILD_OVERRIDE"
         log "build $build (--build override)"
-    else
+    elif (( SPARKLE )); then
         [[ "$published" =~ ^[0-9]+$ ]] || die "newest published build '$published' is not an integer; pass --build N"
         build=$(( published + 1 ))
         log "build $build (newest published: $published)"
+    else
+        # No feed to compare against: the commit count is the same for this commit everywhere,
+        # and grows along the branch. A shallow clone would count only its own commits.
+        [[ "$(git rev-parse --is-shallow-repository)" == false ]] \
+            || die "shallow clone: the build number counts commits; fetch the full history (actions/checkout fetch-depth: 0) or pass --build N"
+        [[ "$offset" =~ ^[0-9]+$ ]] || die "BUILD_NUMBER_OFFSET '$offset' is not an integer"
+        build=$(( $(git rev-list --count "$head") + offset ))
+        log "build $build (commits up to $TAG + BUILD_NUMBER_OFFSET $offset)"
     fi
     [[ "$build" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "build '$build' is not numeric"
-    version_gt "$build" "$published" || die "build $build is not greater than the published $published; Sparkle would never offer it"
+    if (( SPARKLE )); then
+        version_gt "$build" "$published" || die "build $build is not greater than the published $published; Sparkle would never offer it"
+    fi
 
-    local head tagc
-    head="$(git rev-parse HEAD)"
-    tagc="$(git rev-parse "$TAG^{commit}")"
-    [[ "$tagc" == "$head" ]] || die "tag $TAG is at $tagc, not at HEAD ($head): check out the tagged commit"
     var_set build "$build"
     var_set commit "$head"
     var_set prev_tag "$(git describe --tags --abbrev=0 --match "${TAG_PREFIX}[0-9]*" --exclude "$TAG" HEAD 2>/dev/null || true)"
@@ -320,7 +338,9 @@ step_verify_app() {
     "$HERE/doctor.sh" verify "$app" --version "$VERSION" --build "$build" "${archs[@]}" \
         --allow-unnotarized --no-smoke >&2 || die "doctor.sh verify failed on $app"
     # What only a Sparkle release needs on top.
-    [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || die "Sparkle.framework is not embedded"
+    if (( SPARKLE )); then
+        [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || die "Sparkle.framework is not embedded"
+    fi
     v="$(plist_get "$info" LSMinimumSystemVersion)"; [[ -n "$v" ]] || die "LSMinimumSystemVersion missing"
     # Read from the artifact, never hardcode: a stale value offers the update to Macs that cannot run it.
     var_set minos "$v"
@@ -364,22 +384,30 @@ step_notarize_dmg() {
 }
 
 step_sparkle_sign() {
-    local dmg line sig len size sha
+    local dmg line sig="" len size sha
     var_req dmg dmg; dmg="$REPLY"
-    line="$(sparkle_sign_update "$dmg")" || die "sign_update failed: $line"
-    sig="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<< "$line")"
-    len="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<< "$line")"
     size="$(stat -f%z "$dmg")"
-    [[ -n "$sig" ]] || die "sign_update printed no signature: $line"
-    [[ "$len" == "$size" ]] || die "length mismatch: sign_update=$len stat=$size"
-    sparkle_sign_update --verify "$dmg" "$sig" >/dev/null || die "the signature does not verify against $dmg"
-    ed25519_verify "$dmg" "$sig" "$SPARKLE_PUBLIC_KEY" \
-        || die "the signature does not verify with SPARKLE_PUBLIC_KEY: this key is not the one installed copies trust"
+    len="$size"
+    if (( SPARKLE )); then
+        line="$(sparkle_sign_update "$dmg")" || die "sign_update failed: $line"
+        sig="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<< "$line")"
+        len="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<< "$line")"
+        [[ -n "$sig" ]] || die "sign_update printed no signature: $line"
+        [[ "$len" == "$size" ]] || die "length mismatch: sign_update=$len stat=$size"
+        sparkle_sign_update --verify "$dmg" "$sig" >/dev/null || die "the signature does not verify against $dmg"
+        ed25519_verify "$dmg" "$sig" "$SPARKLE_PUBLIC_KEY" \
+            || die "the signature does not verify with SPARKLE_PUBLIC_KEY: this key is not the one installed copies trust"
+    fi
     sha="$(sha256_of "$dmg")"
     printf '%s  %s\n' "$sha" "$(basename "$dmg")" > "$dmg.sha256"
-    var_set sig "$sig"; var_set len "$len"; var_set sha256 "$sha"
-    ok "EdDSA-signed ($len bytes, sha256 $sha)"
-    warn "nothing may modify $(basename "$dmg") from here on: the appcast is bound to these bytes"
+    var_set len "$len"; var_set sha256 "$sha"
+    if (( SPARKLE )); then
+        var_set sig "$sig"
+        ok "EdDSA-signed ($len bytes, sha256 $sha)"
+        warn "nothing may modify $(basename "$dmg") from here on: the appcast is bound to these bytes"
+    else
+        ok "$len bytes, sha256 $sha (no Sparkle feed: not EdDSA-signed)"
+    fi
 }
 
 # release_body — writes the GitHub body (final notes + compare link) into WORK, never into
@@ -464,8 +492,16 @@ step_github_release() {
         contains " $names " " $(basename "$f") " || die "asset $(basename "$f") missing from $TAG (has: $names)"
     done
 
+    # "Latest" only when no published stable release is newer (prereleases never).
+    local latest=false tags
+    if [[ -z "${CHANNEL:-}" ]]; then
+        tags="$(gh release list --repo "$GH_REPO" --exclude-drafts --exclude-pre-releases --limit 200 \
+                --json tagName --jq '.[].tagName')" || die "gh release list failed"
+        if is_newest "$FULL_VERSION" "$TAG_PREFIX" <<< "$tags"; then latest=true; fi
+    fi
+    var_set latest "$latest"
     if [[ "$(json_field "$json" 'd["isDraft"]')" == True ]]; then
-        gh release edit "$TAG" --repo "$GH_REPO" --draft=false ${pre[@]+"${pre[@]}"} >&2 \
+        gh release edit "$TAG" --repo "$GH_REPO" --draft=false --latest="$latest" ${pre[@]+"${pre[@]}"} >&2 \
             || die "publishing the draft failed"
     fi
     tagc="$(remote_tag_commit "$TAG")"
@@ -495,6 +531,7 @@ publish_feed() {
 }
 
 step_appcast() {
+    if (( ! SPARKLE )); then log "no Sparkle feed configured (APPCAST_URL unset): nothing to publish"; return 0; fi
     local build url sig len minos target
     var_req build bump; build="$REPLY"
     var_req enclosure github-release; url="$REPLY"
@@ -529,7 +566,6 @@ step_verify_published() {
     var_req enclosure github-release; url="$REPLY"
     var_req sha256 sparkle-sign; sha="$REPLY"
     var_req len sparkle-sign; len="$REPLY"
-    var_req sig sparkle-sign; sig="$REPLY"
     var_req build bump; build="$REPLY"
     var_req dmg dmg; dmg="$REPLY"
     vdir="$WORK/verify"; rm -rf "$vdir"; mkdir -p "$vdir"
@@ -538,11 +574,13 @@ step_verify_published() {
     # What users download, unauthenticated, from the public URL.
     curl -fsSL --retry 5 --retry-delay 5 -o "$dl" "$url" || die "cannot download $url"
     [[ "$(sha256_of "$dl")" == "$sha" ]] || die "published bytes differ from the signed DMG (sha256)"
-    [[ "$(stat -f%z "$dl")" == "$len" ]] || die "published length differs from the appcast length"
-    # Verify the published bytes against the existing signature; never re-sign downloads.
-    sparkle_sign_update --verify "$dl" "$sig" >/dev/null || die "published DMG does not verify against the appcast signature"
+    [[ "$(stat -f%z "$dl")" == "$len" ]] || die "published length differs from the signed length"
     "$HERE/doctor.sh" verify "$dl" --version "$VERSION" --build "$build" --sha256 "$sha" >&2 \
         || die "doctor.sh verify failed on the published DMG"
+    if (( ! SPARKLE )); then ok "published DMG: sha256, length, doctor.sh verify"; return 0; fi
+    var_req sig sparkle-sign; sig="$REPLY"
+    # Verify the published bytes against the existing signature; never re-sign downloads.
+    sparkle_sign_update --verify "$dl" "$sig" >/dev/null || die "published DMG does not verify against the appcast signature"
     ok "published DMG: sha256, length, EdDSA signature, doctor.sh verify"
 
     # The live feed: bypass caches and wait for propagation.
@@ -562,6 +600,7 @@ step_verify_published() {
 
 step_archive() {
     if (( DRY_RUN )); then log "dry run: not archiving (reference copies are never rehearsal builds)"; return 0; fi
+    if [[ -z "${ARCHIVE_DIR:-}" ]]; then warn "ARCHIVE_DIR unset: no reference copy kept (CI keeps the release assets only)"; return 0; fi
     local app dmg dest sha d
     var_req app build; app="$REPLY"
     var_req dmg dmg; dmg="$REPLY"
@@ -583,7 +622,7 @@ step_archive() {
         "$VERSION" "$(var_get build)" "$(var_get commit)" "$sha" "$(var_get len)" "$(var_get sig)" \
         "$(var_get enclosure)" > "$dest/release-info.txt"
     ok "archived to $dest"
-    log "smoke test: install the previous release, launch it, and let Sparkle offer $VERSION"
+    (( ! SPARKLE )) || log "smoke test: install the previous release, launch it, and let Sparkle offer $VERSION"
 }
 
 # ==================================================================== runner ====
@@ -712,10 +751,12 @@ main() {
     if [[ -n "${CHANNEL:-}" ]]; then
         [[ "$CHANNEL" != stable && "$CHANNEL" =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid channel '$CHANNEL' (prereleases only; never 'stable')"
     fi
+    SPARKLE=0
+    [[ -z "${APPCAST_URL:-}${SPARKLE_PUBLIC_KEY:-}" ]] || SPARKLE=1
     if [[ "$cmd" == run ]]; then
         # Checked on every run, not only in preflight: a resumed run skips preflight.
-        require_vars APP_NAME BUNDLE_ID APPLE_TEAM_ID APPLE_SIGNING_IDENTITY GH_REPO APPCAST_URL APPCAST_FILE \
-                     SPARKLE_PUBLIC_KEY BUILD_KIND ARCHIVE_DIR
+        require_vars APP_NAME BUNDLE_ID APPLE_TEAM_ID APPLE_SIGNING_IDENTITY GH_REPO BUILD_KIND
+        (( ! SPARKLE )) || require_vars APPCAST_URL APPCAST_FILE SPARKLE_PUBLIC_KEY
     else
         require_vars APP_NAME
     fi
