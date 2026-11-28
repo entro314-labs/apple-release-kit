@@ -9,7 +9,7 @@ mkdir -p "$KIT" "$D/rel"
 ditto "$SCRIPTS" "$KIT/scripts"; rm -rf "$KIT/scripts/__pycache__"
 ditto "$SCRIPTS/../templates" "$KIT/templates"
 # shellcheck disable=SC2016 # expands when the recorder runs
-printf '#!/bin/bash\necho "doctor.sh $*" >> "$STUB_STATE/calls.log"\n' > "$KIT/scripts/doctor.sh"
+printf '#!/bin/bash\necho "doctor.sh $* env=$RELEASE_ENV" >> "$STUB_STATE/calls.log"\n' > "$KIT/scripts/doctor.sh"
 REL="$KIT/scripts/release.sh"
 
 run "$SH" "$REL" --help
@@ -25,7 +25,9 @@ run "$SH" "$REL" status 1.0.0
 [[ $RC == 1 && "$ERR" == *"inside the app"*"git repository"* ]]
 check "status outside a git repository: exit 1"
 # App the xcodebuild stub "archives": Sparkle embedded, feed URL and public key set.
-PUBKEY="$(printf 'k%.0s' {1..32} | base64)"
+openssl genpkey -algorithm ed25519 -out "$D/sparkle.pem" 2>/dev/null
+openssl genpkey -algorithm ed25519 -out "$D/other.pem" 2>/dev/null
+PUBKEY="$(openssl pkey -in "$D/sparkle.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
 FEED=https://example.com/appcast.xml
 RAPP="$FX/release/Test App.app"; mkdir -p "$FX/release"
 mk_app "$RAPP" "<key>SUFeedURL</key><string>$FEED</string><key>SUPublicEDKey</key><string>$PUBKEY</string>"
@@ -63,7 +65,7 @@ EOF
 
 : > "$STUB_STATE/calls.log"; rm -f "$STUB_STATE/xcodebuild.archive.args"
 cd "$REPO" || exit 2
-run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" "$SH" "$REL" run 1.1.0 --skip-notarize
+run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize
 W="$REPO/build/release/v1.1.0"
 [[ $RC == 0 && "$(last_line "$OUT")" == "$W/dryrun/Test-App-1.1.0.dmg" && -f "$W/dryrun/Test-App-1.1.0.dmg" ]]
 check "rehearsal: exit 0, DMG path printed last"
@@ -78,8 +80,8 @@ check "rehearsal: every step marked in the dry-run state only"
   has_arg "$STUB_STATE/xcodebuild.archive.args" MARKETING_VERSION=1.1.0 && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" CODE_SIGN_STYLE=Manual
 check "rehearsal: build 11 (published 10 + 1) built through build-app.sh with manual signing"
-grep -q "^doctor.sh preflight --version 1.1.0 --public" "$STUB_STATE/calls.log"
-check "rehearsal: doctor preflight called"
+grep -qx "doctor.sh preflight --version 1.1.0 --public --skip git,gh,appcast,sparkle,scripts env=$REPO/release.env" "$STUB_STATE/calls.log"
+check "rehearsal: doctor preflight called without the checks release.sh does itself, RELEASE_ENV exported"
 P="$W/dryrun/appcast-preview.xml"
 run python3 "$SCRIPTS/appcast.py" check --appcast "$P" --build 11 --url "https://github.com/OWNER/REPO/releases/download/v1.1.0/Test-App-1.1.0.dmg" \
   --length "$(stat -f%z "$W/dryrun/Test-App-1.1.0.dmg")" --signature "$(cat "$W/state-dryrun/vars/sig")"
@@ -98,4 +100,10 @@ check "status: prints the dry-run state dir, every step done"
 run "$SH" "$REL" status 1.1.0
 [[ $RC == 0 && "$ERR" != *"done  "* && "$ERR" == *"not chosen yet"* ]]
 check "status of the real run: nothing done yet"
+run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/other.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only preflight
+[[ $RC == 1 && "$ERR" == *"does not match SPARKLE_PUBLIC_KEY"* ]]
+check "Sparkle key file that does not match SPARKLE_PUBLIC_KEY: refused in preflight"
+run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only bump --build 12
+[[ $RC == 0 && "$(cat "$W/state-dryrun/vars/build")" == 12 && -f "$W/state-dryrun/bump.done" && ! -e "$W/state-dryrun/build.done" && ! -e "$W/state-dryrun/appcast.done" ]]
+check "--only bump clears every later marker: no feed item for a build the DMG does not hold"
 cd "$ROOT" || exit 2

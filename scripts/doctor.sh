@@ -99,10 +99,18 @@ gate() { local allowed="$1"; shift; if [[ "$allowed" == 1 ]]; then WARNS=$((WARN
 # indent TEXT [N]: show captured tool output under a finding, at most N lines.
 indent() { printf '%s\n' "$1" | sed -n "1,${2:-6}p" | sed 's/^/         | /' >&2; }
 
+# is_placeholder VALUE — the template values from release.env.example, matched as whole tokens; for
+# URLs, the host. Substring matching flagged real repos such as me/todo-app.
 is_placeholder() {
-  local v; v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  local v host
+  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$v" in
-    *example.com*|*example.org*|*example.net*|*localhost*|*127.0.0.1*|*placeholder*|*changeme*|*todo*|*owner/repo*|teamid) return 0 ;;
+    owner/repo|teamid|placeholder|changeme|com.example|com.example.*|*base64publickey*) return 0 ;;
+    *://*)
+      host="${v#*://}"; host="${host%%[/:?#]*}"
+      case "$host" in
+        example.com|*.example.com|example.org|*.example.org|example.net|*.example.net|localhost|127.0.0.1|owner.github.io) return 0 ;;
+      esac ;;
   esac
   return 1
 }
@@ -501,6 +509,10 @@ pf_sparkle() {
   if [[ ! "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
     bad "SPARKLE_PUBLIC_KEY is not a base64 Ed25519 public key (44 characters); DSA keys are obsolete"
   fi
+  if [[ -n "${SPARKLE_PRIVATE_KEY:-}${SPARKLE_KEY_FILE:-}" ]]; then
+    info "Sparkle key from SPARKLE_PRIVATE_KEY/SPARKLE_KEY_FILE: release.sh checks it against SPARKLE_PUBLIC_KEY by signing"
+    return 0
+  fi
   gk="$(find_sparkle_tool generate_keys)"
   if [[ -z "$gk" ]]; then
     bad "Sparkle generate_keys not found"
@@ -521,7 +533,7 @@ pf_sparkle() {
 }
 
 pf_git() {
-  local top branch want st untracked out lr tag latest
+  local top branch want st untracked out lr tag latest head at t
   log "git"
   if ! top="$(git rev-parse --show-toplevel 2>/dev/null)"; then bad "not inside a git work tree"; return 0; fi
   branch="$(git -C "$top" symbolic-ref --short -q HEAD || true)"
@@ -559,18 +571,28 @@ pf_git() {
   if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
     soft "version '$VERSION' is not 1-3 dot-separated integers (App Store Connect rejects it: ITMS-90060)"
   fi
-  if git -C "$top" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    bad "tag $tag already exists locally"; fix "release the next version; only if it was never pushed: git tag -d $tag"
+  # A tag at HEAD is the normal state after release-kit tagged and pushed; any other commit is a
+  # published version that must never move.
+  head="$(git -C "$top" rev-parse HEAD)"
+  if at="$(git -C "$top" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null)"; then
+    if [[ "$at" == "$head" ]]; then ok "tag $tag exists locally at HEAD"
+    else bad "tag $tag already exists locally at $at, not HEAD"; fix "release the next version; only if it was never pushed: git tag -d $tag"; fi
   else ok "tag $tag free locally"; fi
-  if out="$(git -C "$top" ls-remote --tags "$REMOTE" "refs/tags/$tag" 2>&1)"; then
-    if [[ -n "$out" ]]; then bad "tag $tag already exists on $REMOTE"; fix "never move a published tag; release the next version"
-    else ok "tag $tag free on $REMOTE"; fi
+  if out="$(git -C "$top" ls-remote --tags "$REMOTE" "refs/tags/$tag" "refs/tags/$tag^{}" 2>&1)"; then
+    at="$(printf '%s\n' "$out" | awk '$2 ~ /\^\{\}$/ { p = $1 } $2 !~ /\^\{\}$/ && $1 != "" { t = $1 } END { print (p != "" ? p : t) }')"
+    if [[ -z "$at" ]]; then ok "tag $tag free on $REMOTE"
+    elif [[ "$at" == "$head" ]]; then ok "tag $tag on $REMOTE points at HEAD"
+    else bad "tag $tag already exists on $REMOTE at $at, not HEAD"; fix "never move a published tag; release the next version"; fi
   else bad "cannot list tags on $REMOTE"; indent "$out" 3; fi
-  latest="$(git -C "$top" tag -l "${TAG_PREFIX}[0-9]*" | sed "s|^$TAG_PREFIX||" | sort -V | tail -1)"
+  latest=""
+  while IFS= read -r t; do
+    t="${t#"$TAG_PREFIX"}"
+    [[ -n "$t" && "$t" != "$VERSION" ]] || continue
+    if [[ -z "$latest" ]] || version_gt "$t" "$latest"; then latest="$t"; fi
+  done <<< "$(git -C "$top" tag -l "${TAG_PREFIX}[0-9]*")"
   if [[ -n "$latest" ]]; then
-    if [[ "$latest" == "$VERSION" || "$(printf '%s\n%s\n' "$latest" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]]; then
-      bad "version $VERSION is not newer than the latest tag $TAG_PREFIX$latest"
-    else ok "version $VERSION is newer than $TAG_PREFIX$latest"; fi
+    if version_gt "$VERSION" "$latest"; then ok "version $VERSION is newer than $TAG_PREFIX$latest"
+    else bad "version $VERSION is not newer than the latest tag $TAG_PREFIX$latest"; fi
   fi
 }
 
@@ -588,9 +610,9 @@ pf_gh() {
   if out="$(gh repo view "$GH_REPO" --json nameWithOwner 2>&1)"; then ok "repo $GH_REPO reachable"
   else bad "cannot access $GH_REPO"; indent "$out" 3; return 0; fi
   [[ -n "$VERSION" ]] || return 0
-  if out="$(gh release view "$tag" --repo "$GH_REPO" 2>&1)"; then
-    bad "GitHub release $tag already exists (possibly a draft)"
-    fix "delete a stale draft (gh release delete $tag --repo $GH_REPO) or release the next version"
+  if out="$(gh release view "$tag" --repo "$GH_REPO" --json isDraft --jq .isDraft 2>&1)"; then
+    if [[ "$out" == true ]]; then soft "GitHub release $tag exists as a draft (release.sh resumes it; delete it to start over)"
+    else bad "GitHub release $tag is already published"; fix "release the next version"; fi
   elif contains "$out" "not found"; then ok "no GitHub release $tag yet"
   else bad "gh release view $tag failed"; indent "$out" 3; fi
 }
@@ -601,12 +623,17 @@ pf_appcast() {
   if [[ -z "$f" ]]; then
     if [[ -z "${APPCAST_URL:-}" ]]; then info "no appcast configured (--appcast/APPCAST_FILE or APPCAST_URL)"; return 0; fi
     f="$WORK/appcast.xml"
-    if ! out="$(curl -fsSL --max-time 30 -o "$f" "$APPCAST_URL" 2>&1)"; then
-      soft "cannot fetch $APPCAST_URL (expected only before the first release)"; indent "$out" 2; return 0
+    # 404 is the normal state before the first release; any other failure hides the build-number check.
+    if ! out="$(curl -sSL --max-time 30 -o "$f" -w '%{http_code}' "$APPCAST_URL" 2>&1)"; then
+      bad "cannot fetch $APPCAST_URL"; indent "$out" 2; return 0
     fi
-    info "fetched $APPCAST_URL"
+    case "$out" in
+      200) info "fetched $APPCAST_URL" ;;
+      404) info "$APPCAST_URL does not exist yet (404): first release"; return 0 ;;
+      *) bad "fetching $APPCAST_URL returned HTTP $out"; return 0 ;;
+    esac
   fi
-  if [[ ! -f "$f" ]]; then bad "appcast not found: $f"; return 0; fi
+  if [[ ! -f "$f" ]]; then info "appcast $f does not exist yet: first release"; return 0; fi
   if ! out="$(xmllint --noout "$f" 2>&1)"; then bad "appcast is not well-formed XML"; indent "$out" 4; return 0; fi
   ok "appcast well-formed"
   urls="$(grep -Eo 'url="[^"]*"' "$f" | sed 's/^url="//; s/"$//' || true)"
@@ -627,7 +654,7 @@ pf_appcast() {
   if max="$(python3 "$py" max-build --appcast "$f" 2>&1)"; then
     max="$(printf '%s\n' "$max" | tail -1)"
     if [[ -z "$max" ]]; then ok "appcast has no items yet"
-    elif [[ "$BUILD" != "$max" && "$(printf '%s\n%s\n' "$max" "$BUILD" | sort -V | tail -1)" == "$BUILD" ]]; then ok "build $BUILD > newest appcast build $max"
+    elif version_gt "$BUILD" "$max"; then ok "build $BUILD > newest appcast build $max"
     else bad "build $BUILD is not greater than the newest appcast build $max"; fix "Sparkle compares CFBundleVersion, not the marketing version: bump the build number"; fi
   else bad "appcast.py max-build failed"; indent "$max" 4; fi
 }
@@ -705,6 +732,10 @@ verify_app() {
       while IFS= read -r k; do
         [[ -n "$k" ]] || continue
         want="$(plist_get "$ENTITLEMENTS" "$k")"; v="$(plist_get "$ent_main" "$k")"
+        # Xcode expands these build variables when it signs; the source file keeps them literally.
+        if [[ -n "${TEAM_ID:-}" ]]; then
+          want="${want//\$(AppIdentifierPrefix)/$TEAM_ID.}"; want="${want//\$(TeamIdentifierPrefix)/$TEAM_ID.}"
+        fi
         if [[ -z "$v" ]]; then bad "$label: entitlement $k missing (expected from $(basename "$ENTITLEMENTS"))"
         elif [[ "$v" != "$want" ]]; then bad "$label: entitlement $k = $v, expected $want"; fi
       done <<< "$(ent_keys "$ENTITLEMENTS")"

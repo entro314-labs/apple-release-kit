@@ -40,6 +40,48 @@ load_env() {
   done < "$file"
 }
 
+# _idcmp X Y — sets _C to -1, 0 or 1 for one version identifier (numeric when both are digits;
+# a numeric identifier sorts below an alphanumeric one, as in semver).
+_idcmp() {
+  if [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]]; then
+    if (( 10#$1 > 10#$2 )); then _C=1; elif (( 10#$1 < 10#$2 )); then _C=-1; else _C=0; fi
+  elif [[ "$1" =~ ^[0-9]+$ ]]; then _C=-1
+  elif [[ "$2" =~ ^[0-9]+$ ]]; then _C=1
+  elif [[ "$1" > "$2" ]]; then _C=1
+  elif [[ "$1" < "$2" ]]; then _C=-1
+  else _C=0; fi
+}
+
+# _listcmp A B PAD — sets _C comparing dot-separated lists. PAD=1: a missing part counts as 0
+# (1.2 == 1.2.0); PAD=0: the shorter list is lower when all shared parts are equal (semver prerelease).
+_listcmp() {
+  local a="$1" b="$2" x y
+  while [[ -n "$a" || -n "$b" ]]; do
+    if [[ -z "$a" ]]; then if (( $3 )); then x=0; else _C=-1; return 0; fi; else x="${a%%.*}"; fi
+    if [[ -z "$b" ]]; then if (( $3 )); then y=0; else _C=1; return 0; fi; else y="${b%%.*}"; fi
+    if [[ "$a" == *.* ]]; then a="${a#*.}"; else a=""; fi
+    if [[ "$b" == *.* ]]; then b="${b#*.}"; else b=""; fi
+    _idcmp "$x" "$y"
+    (( _C == 0 )) || return 0
+  done
+  _C=0
+}
+
+# version_gt A B — true when version (or build number) A is greater than B, by semver precedence:
+# numeric dot-separated cores, and 1.2.0-beta.1 < 1.2.0 (a prerelease sorts below its release).
+# `sort -V` gets that last rule backwards.
+version_gt() {
+  local ap="" bp=""
+  if [[ "$1" == *-* ]]; then ap="${1#*-}"; fi
+  if [[ "$2" == *-* ]]; then bp="${2#*-}"; fi
+  _listcmp "${1%%-*}" "${2%%-*}" 1
+  if (( _C != 0 )); then (( _C > 0 )); return; fi
+  if [[ -z "$ap" ]]; then [[ -n "$bp" ]]; return; fi
+  if [[ -z "$bp" ]]; then return 1; fi
+  _listcmp "$ap" "$bp" 0
+  (( _C > 0 ))
+}
+
 # require_vars NAME... — die listing every unset/empty variable at once.
 require_vars() {
   local v missing=()

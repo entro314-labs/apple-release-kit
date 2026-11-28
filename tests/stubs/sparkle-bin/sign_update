@@ -1,6 +1,8 @@
 #!/bin/bash
-# Test stub for Sparkle's sign_update: the "signature" is the file's SHA-512 (64 bytes, base64),
-# so it has the right shape and --verify detects changed bytes. No key is read.
+# Test stub for Sparkle's sign_update. With STUB_SPARKLE_PEM (an Ed25519 private key in PEM) it makes a
+# real Ed25519 signature over the file's bytes, as Sparkle does, so release.sh can check it against
+# SPARKLE_PUBLIC_KEY; without it the "signature" is the file's SHA-512 (right shape, no key).
+# Ed25519 is deterministic, so --verify recomputes and compares. The key-source flags are ignored.
 verify=0; pos=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -10,7 +12,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -f "${pos[0]:-}" ]] || { echo "stub sign_update: no such file: ${pos[0]:-}" >&2; exit 1; }
-sig="$(openssl dgst -sha512 -binary "${pos[0]}" | base64)"
+if [[ -n "${STUB_SPARKLE_PEM:-}" ]]; then
+  sig="$(openssl pkeyutl -sign -inkey "$STUB_SPARKLE_PEM" -rawin -in "${pos[0]}" | openssl base64 -A)"
+else
+  sig="$(openssl dgst -sha512 -binary "${pos[0]}" | base64)"
+fi
 if (( verify )); then
   [[ "${pos[1]:-}" == "$sig" ]] || { echo "stub sign_update: signature does not match" >&2; exit 1; }
   exit 0

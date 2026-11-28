@@ -47,3 +47,8 @@ run "$SH" -c 'source "$1"; shift; for p in "$@"; do artifact_kind "$p"; done | t
   "$D/X.app" "$D/X.app/" "$D/x.dmg" "$D/x.pkg" "$D/x.zip" "$FX/bin/tool" "$D/notes.txt"
 [[ "$OUT" == "app app dmg pkg zip macho unknown " ]]
 check "artifact_kind: app app dmg pkg zip macho unknown"
+# version_gt: semver precedence, which sort -V gets wrong for prereleases.
+vg() { "$SH" -c 'source "$1"; version_gt "$2" "$3"' _ "$COMMON" "$1" "$2"; }
+vg 1.2.0 1.2.0-beta.1 && vg 1.10 1.9 && vg 1.2.0-beta.11 1.2.0-beta.2 && vg 1.2.0-rc.1 1.2.0-beta.9 && \
+  vg 1.0.0-alpha.1 1.0.0-alpha && vg 12 11 && ! vg 1.2 1.2.0 && ! vg 1.2.0-beta.1 1.2.0 && ! vg 1.9 1.10
+check "version_gt: release > its prereleases, numeric parts, 1.2 == 1.2.0"

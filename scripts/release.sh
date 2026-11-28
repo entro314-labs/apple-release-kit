@@ -34,8 +34,12 @@ source "$HERE/lib/common.sh"
 
 STEPS=(preflight bump notes build verify-app notarize-app dmg notarize-dmg sparkle-sign
        github-release appcast verify-published archive)
-# Steps that create or change artifact bytes: running one invalidates every later marker.
-ARTIFACT_STEPS=" build notarize-app dmg notarize-dmg sparkle-sign "
+# Steps that create or change artifact bytes (bump: the build number inside them): running one
+# invalidates every later marker.
+ARTIFACT_STEPS=" bump build notarize-app dmg notarize-dmg sparkle-sign "
+# Steps whose output only the publishing steps consume: running one invalidates those.
+PUBLISH_INPUT_STEPS=" notes "
+PUBLISH_STEPS="github-release appcast verify-published"
 EXIT_GATE=3
 SENTINEL="RELEASE-NOTES-DRAFT"
 
@@ -102,20 +106,6 @@ run_child() {
     CHILD_LAST="${out##*$'\n'}"
 }
 
-# version_gt A B — true when dotted-numeric A > B.
-version_gt() {
-    local a="$1" b="$2" x y
-    while [[ -n "$a" || -n "$b" ]]; do
-        x="${a%%.*}"; y="${b%%.*}"
-        if [[ "$a" == *.* ]]; then a="${a#*.}"; else a=""; fi
-        if [[ "$b" == *.* ]]; then b="${b#*.}"; else b=""; fi
-        x="${x:-0}"; y="${y:-0}"
-        (( 10#$x > 10#$y )) && return 0
-        (( 10#$x < 10#$y )) && return 1
-    done
-    return 1
-}
-
 sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
 
 asset_base() {
@@ -146,6 +136,30 @@ sparkle_sign_update() {
     else
         "$SPARKLE_BIN/sign_update" --account "${SPARKLE_ACCOUNT:-ed25519}" "$@"
     fi
+}
+
+# ed25519_verify FILE SIG_BASE64 PUBKEY_BASE64 — check an EdDSA signature over FILE with openssl,
+# independently of sign_update and of where its key came from. Sparkle signs the raw file bytes.
+ed25519_verify() {
+    local d rc=0
+    d="$(mktemp -d "${TMPDIR:-/tmp}/ed25519.XXXXXX")"
+    # DER SubjectPublicKeyInfo header for a raw 32-byte Ed25519 key (RFC 8410), then the key.
+    { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$3" | openssl base64 -d -A; } > "$d/pub.der"
+    printf '%s' "$2" | openssl base64 -d -A > "$d/sig"
+    if ! openssl pkey -pubin -inform DER -in "$d/pub.der" -out "$d/pub.pem" 2>/dev/null; then
+        rm -rf "$d"; die "SPARKLE_PUBLIC_KEY is not a base64 Ed25519 public key"
+    fi
+    openssl pkeyutl -verify -pubin -inkey "$d/pub.pem" -rawin -in "$1" -sigfile "$d/sig" >/dev/null 2>&1 || rc=$?
+    if (( rc != 0 )); then
+        # Tell a wrong key apart from an openssl that cannot do Ed25519 (LibreSSL builds).
+        printf x > "$d/t.in"
+        if ! openssl genpkey -algorithm ed25519 -out "$d/t.pem" 2>/dev/null \
+           || ! openssl pkeyutl -sign -inkey "$d/t.pem" -rawin -in "$d/t.in" -out "$d/t.sig" 2>/dev/null; then
+            rm -rf "$d"; die "$(command -v openssl) cannot verify Ed25519 signatures; put OpenSSL 3 first on PATH (brew install openssl)"
+        fi
+    fi
+    rm -rf "$d"
+    return "$rc"
 }
 
 git_clean_or_die() {
@@ -196,8 +210,11 @@ step_preflight() {
     need_cmd git gh python3 xmllint curl shasum ditto codesign xcrun hdiutil lipo
     resolve_sparkle_bin
 
+    # git, gh, appcast and sparkle are checked below with release semantics doctor.sh does not
+    # know: a tag already at HEAD (release-kit tagged it), a draft this run resumes, the first
+    # feed, and a key from env/file (compared by signing, below).
     log "doctor.sh preflight"
-    "$HERE/doctor.sh" preflight --version "$VERSION" --public >&2 \
+    "$HERE/doctor.sh" preflight --version "$VERSION" --public --skip git,gh,appcast,sparkle,scripts >&2 \
         || die "doctor.sh preflight reported failures (fix them, then re-run)"
 
     local fails=() out st
@@ -222,8 +239,20 @@ step_preflight() {
 
     # The key that signs updates must be the one every installed copy trusts.
     if [[ -n "${SPARKLE_PRIVATE_KEY:-}${SPARKLE_KEY_FILE:-}" ]]; then
-        [[ -z "${SPARKLE_KEY_FILE:-}" || -r "$SPARKLE_KEY_FILE" ]] || fails+=("SPARKLE_KEY_FILE is not readable")
-        warn "Sparkle key from env/file: its public half cannot be compared locally; verify-published still checks the signature"
+        if [[ -n "${SPARKLE_KEY_FILE:-}" && ! -r "$SPARKLE_KEY_FILE" ]]; then
+            fails+=("SPARKLE_KEY_FILE is not readable")
+        else
+            # Sign a scratch file with the configured key and check the signature against the
+            # public key every installed copy pins: a wrong key file fails here, not after publishing.
+            local probe sig
+            probe="$(mktemp "${TMPDIR:-/tmp}/sparkle-probe.XXXXXX")"; printf 'sparkle key probe\n' > "$probe"
+            out="$(sparkle_sign_update "$probe" 2>&1)" || fails+=("sign_update failed with the configured key: $out")
+            sig="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<< "$out")"
+            if [[ -n "$sig" ]] && ! ed25519_verify "$probe" "$sig" "$SPARKLE_PUBLIC_KEY"; then
+                fails+=("the Sparkle key from ${SPARKLE_KEY_FILE:+SPARKLE_KEY_FILE}${SPARKLE_PRIVATE_KEY:+SPARKLE_PRIVATE_KEY} does not match SPARKLE_PUBLIC_KEY: installed copies would reject every update it signs")
+            fi
+            rm -f "$probe"
+        fi
     else
         [[ -x "$SPARKLE_BIN/generate_keys" ]] || fails+=("no generate_keys in $SPARKLE_BIN")
         # Older generate_keys exit 0 with an error on stdout when no key exists: compare output.
@@ -434,6 +463,8 @@ step_sparkle_sign() {
     [[ -n "$sig" ]] || die "sign_update printed no signature: $line"
     [[ "$len" == "$size" ]] || die "length mismatch: sign_update=$len stat=$size"
     sparkle_sign_update --verify "$dmg" "$sig" >/dev/null || die "the signature does not verify against $dmg"
+    ed25519_verify "$dmg" "$sig" "$SPARKLE_PUBLIC_KEY" \
+        || die "the signature does not verify with SPARKLE_PUBLIC_KEY: this key is not the one installed copies trust"
     sha="$(sha256_of "$dmg")"
     printf '%s  %s\n' "$sha" "$(basename "$dmg")" > "$dmg.sha256"
     var_set sig "$sig"; var_set len "$len"; var_set sha256 "$sha"
@@ -672,6 +703,9 @@ run_pipeline() {
         "step_${s//-/_}"
         mark_done "$s"
         if [[ "$ARTIFACT_STEPS" == *" $s "* ]]; then clear_after "$s"; fi
+        if [[ "$PUBLISH_INPUT_STEPS" == *" $s "* ]]; then
+            local p; for p in $PUBLISH_STEPS; do clear_step "$p"; done
+        fi
     done
     if [[ -n "$ONLY_STEP" ]]; then ok "step $ONLY_STEP complete"; else ok "release $VERSION: all steps complete"; fi
     local dmg; dmg="$(var_get dmg)"
@@ -731,6 +765,8 @@ main() {
     ENV_FILE="${ENV_FILE:-$root/release.env}"
     if [[ -f "$ENV_FILE" ]]; then
         load_env "$ENV_FILE"
+        # Child scripts load RELEASE_ENV themselves: without this they would read ./release.env too.
+        export RELEASE_ENV="$ENV_FILE"
     else
         warn "no $ENV_FILE; using the environment only"
     fi
