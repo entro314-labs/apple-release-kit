@@ -40,6 +40,10 @@
   (MACOS_PROVISIONING_PROFILES). NOTARY_PROFILE, NOTARY_KEYCHAIN and NOTARY_TIMEOUT are unchanged.
 
 ### Fixed
+- release.sh resumes after its own feed commit (`run VERSION --from verify-published` no longer
+  needs the tag at HEAD; bump checks it), refuses a detached HEAD in preflight when the feed is
+  published by git push, and accepts UNIVERSAL=true/false (anything else is an error, never an
+  arm64-only build).
 - ci-keychain.sh no longer locks its keychain when the runner sleeps (`-l` dropped), and reads the
   search list right before prepending to it, so a concurrent job's keychain is not dropped.
 - `skills/macos-release/references` is a symlink to `guides/`, as the README says; it held copies

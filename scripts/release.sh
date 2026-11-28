@@ -187,6 +187,12 @@ step_preflight() {
     "$HERE/doctor.sh" preflight --version "$FULL_VERSION" --public --appcast "$APPCAST_FILE" \
         --remote "$GIT_REMOTE" --tag-prefix "$TAG_PREFIX" --skip "$skip" >&2 \
         || die "doctor.sh preflight reported failures (fix them, then re-run)"
+    # The feed is published by pushing the current branch unless APPCAST_PUBLISH_CMD does it: a
+    # detached HEAD (a CI tag checkout) would fail after the GitHub release is already public.
+    if [[ -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
+        git symbolic-ref -q HEAD >/dev/null \
+            || die "detached HEAD: the feed is published by pushing a branch; check out the release branch or set APPCAST_PUBLISH_CMD"
+    fi
     # The GitHub release is created on the pushed tag (--verify-tag): find out now, not after
     # notarization. A rehearsal only needs the local tag.
     if (( ! DRY_RUN )); then
@@ -213,8 +219,12 @@ step_bump() {
     [[ "$build" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "build '$build' is not numeric"
     version_gt "$build" "$published" || die "build $build is not greater than the published $published; Sparkle would never offer it"
 
+    local head tagc
+    head="$(git rev-parse HEAD)"
+    tagc="$(git rev-parse "$TAG^{commit}")"
+    [[ "$tagc" == "$head" ]] || die "tag $TAG is at $tagc, not at HEAD ($head): check out the tagged commit"
     var_set build "$build"
-    var_set commit "$(git rev-parse HEAD)"
+    var_set commit "$head"
     var_set prev_tag "$(git describe --tags --abbrev=0 --match "${TAG_PREFIX}[0-9]*" --exclude "$TAG" HEAD 2>/dev/null || true)"
     ok "$VERSION (build $build) from commit $(var_get commit)"
 }
@@ -627,7 +637,7 @@ cmd_status() {
 
 # resolve_release_tag [VERSION] CMD — set TAG, FULL_VERSION (the tag without TAG_PREFIX), VERSION
 # (its core: CFBundleShortVersionString takes at most three integers) and TAG_CHANNEL (a prerelease's
-# first identifier). run needs the tag at HEAD; status of a named version does not.
+# first identifier). Without VERSION the tag at HEAD is used; run VERSION needs the tag to exist.
 TAG_CHANNEL=""
 resolve_release_tag() {
     local want="$1" cmd="$2" t tags=() prerel=""
@@ -635,9 +645,10 @@ resolve_release_tag() {
         <<< "$(git tag --points-at HEAD --list "${TAG_PREFIX}[0-9]*" 2>/dev/null || true)"
     if [[ -n "$want" ]]; then
         TAG="$TAG_PREFIX${want#"$TAG_PREFIX"}"
-        if [[ "$cmd" == run ]]; then
-            for t in ${tags[@]+"${tags[@]}"}; do [[ "$t" == "$TAG" ]] && break; t=""; done
-            [[ -n "${t:-}" ]] || die "HEAD is not tagged $TAG (tags at HEAD: ${tags[*]:-none}); release-kit tags the release commit, build that commit"
+        # The tag need not be at HEAD here: a resumed run may follow the feed commit. bump records
+        # the commit and requires the tag there; build checks HEAD against it.
+        if [[ "$cmd" == run ]] && ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            die "no tag $TAG (tags at HEAD: ${tags[*]:-none}); release-kit tags the release commit, build that commit"
         fi
     else
         (( ${#tags[@]} > 0 )) || die "no release tag at HEAD (${TAG_PREFIX}X.Y.Z): tag the release with release-kit first, or name the version"
@@ -709,7 +720,13 @@ main() {
         require_vars APP_NAME
     fi
 
-    UNIVERSAL="${UNIVERSAL:-1}"
+    # release.env.example documents 1/0; GitHub variables tend to say true/false. Anything else is an
+    # error, never a silent single-architecture build.
+    case "${UNIVERSAL:-1}" in
+        1|true) UNIVERSAL=1 ;;
+        0|false) UNIVERSAL=0 ;;
+        *) die "UNIVERSAL must be 1/true or 0/false, got '$UNIVERSAL'" ;;
+    esac
     RELEASE_DIR="${RELEASE_DIR:-build/release}"
     WORK="$RELEASE_DIR/$TAG"
     case "$WORK" in /*) ;; *) WORK="$root/$WORK" ;; esac

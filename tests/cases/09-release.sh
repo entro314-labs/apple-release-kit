@@ -66,8 +66,17 @@ run "$SH" "$REL" run --dry-run
 [[ $RC == 1 && "$ERR" == *"no release tag at HEAD"* ]]
 check "run with no tag at HEAD: refused, pointing at release-kit"
 run "$SH" "$REL" run 1.1.0 --dry-run
-[[ $RC == 1 && "$ERR" == *"HEAD is not tagged v1.1.0"* ]]
-check "run VERSION without that tag at HEAD: refused"
+[[ $RC == 1 && "$ERR" == *"no tag v1.1.0"* ]]
+check "run VERSION without that tag: refused"
+git -C "$REPO" tag v0.9.0 "$(git -C "$REPO" rev-list --max-parents=0 HEAD)"
+git -C "$REPO" commit -q --allow-empty -m "after 0.9.0"
+run "$SH" "$REL" run 0.9.0 --dry-run --only bump
+[[ $RC == 1 && "$ERR" == *"tag v0.9.0 is at"*"not at HEAD"* ]]
+check "bump: a named tag that is not at HEAD is refused"
+git -C "$REPO" reset -q --hard HEAD~1; git -C "$REPO" tag -d v0.9.0 >/dev/null; rm -rf "$REPO/build"
+run env UNIVERSAL=yes "$SH" "$REL" status 1.0.0
+[[ $RC == 1 && "$ERR" == *"UNIVERSAL must be 1/true or 0/false"* ]]
+check "UNIVERSAL=yes: refused instead of a silent single-architecture build"
 git -C "$REPO" tag v1.2.3.4
 run "$SH" "$REL" run --dry-run
 [[ $RC == 1 && "$ERR" == *"at most three period-separated integers"* ]]
@@ -124,6 +133,15 @@ check "status: prints the dry-run state dir, every step done"
 run "$SH" "$REL" status 1.1.0
 [[ $RC == 0 && "$ERR" != *"done  "* && "$ERR" == *"not chosen yet"* ]]
 check "status of the real run: nothing done yet"
+# A resumed run after the feed commit (HEAD is no longer the tagged commit) still finds its release.
+git -C "$REPO" commit -q --allow-empty -m "appcast: Test App 1.1.0 (build 11)"
+run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --dry-run --skip-notarize --from verify-published
+[[ $RC == 0 && "$ERR" == *"step: verify-published"* && "$ERR" == *"step: archive"* ]]
+check "resume after the feed commit: run VERSION --from verify-published works off the tag"
+run "$SH" "$REL" run --dry-run --from verify-published
+[[ $RC == 1 && "$ERR" == *"no release tag at HEAD"* ]]
+check "without VERSION, a HEAD past the tag is refused (name the version to resume)"
+git -C "$REPO" reset -q --hard HEAD~1
 run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only bump --build 12
 [[ $RC == 0 && "$(cat "$W/state-dryrun/vars/build")" == 12 && -f "$W/state-dryrun/bump.done" && ! -e "$W/state-dryrun/build.done" && ! -e "$W/state-dryrun/appcast.done" ]]
 check "--only bump clears every later marker: no feed item for a build the DMG does not hold"
@@ -150,3 +168,4 @@ check "real doctor preflight: a Sparkle key file that does not match SPARKLE_PUB
 run env "${PF_ENV[@]}" STUB_GH_RELEASE= STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REAL/scripts/release.sh" run 1.1.0 --dry-run --only preflight --skip-checks "$PF_SKIP,bogus"
 [[ $RC == 1 && "$ERR" == *"unknown check 'bogus'"* ]]
 check "--skip-checks reaches doctor.sh, which refuses unknown check names"
+
