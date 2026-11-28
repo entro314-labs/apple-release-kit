@@ -69,28 +69,22 @@ trap 'rm -rf "$TMP"' EXIT
 # preflight_code PATH — refuse what the notary service would reject anyway (slowly): ad-hoc or
 # non-Developer ID signatures, no hardened runtime, no secure timestamp, broken seal.
 preflight_code() {
-  local p="$1" info out deep=()
+  local p="$1" out deep=()
   [[ -d "$p" ]] && deep=(--deep)
   out=$(codesign --verify ${deep[@]+"${deep[@]}"} --strict --verbose=2 "$p" 2>&1) \
     || { printf '%s\n' "$out" >&2; die "signature invalid: $p (re-sign with scripts/sign.sh)"; }
-  info=$(codesign -dvv "$p" 2>&1) || { printf '%s\n' "$info" >&2; die "not signed: $p"; }
-  contains "$info" "Authority=Developer ID Application:" \
-    || { printf '%s\n' "$info" | grep -E '^(Signature|Authority|TeamIdentifier)=' >&2 || true
-         die "not signed with a Developer ID Application certificate: $p"; }
-  contains "$info" "Timestamp=" || die "no secure timestamp (codesign --timestamp): $p"
-  local rt_re='flags=0x[0-9a-f]+\([^)]*runtime'
-  [[ "$info" =~ $rt_re ]] || die "hardened runtime off (codesign --options runtime): $p"
+  sig_facts "$p" || { printf '%s\n' "$SIG_OUT" >&2; die "not signed: $p"; }
+  [[ "$SIG_AUTH" == "Developer ID Application:"* ]] \
+    || die "not signed with a Developer ID Application certificate: $p (leaf: ${SIG_AUTH:-ad-hoc}, team: ${SIG_TEAM:-none})"
+  (( SIG_TS )) || die "no secure timestamp (codesign --timestamp): $p"
+  (( SIG_RT )) || die "hardened runtime off (codesign --options runtime): $p"
 }
 
-# dmg_signed PATH — true when the disk image carries a code signature.
-dmg_signed() { codesign -dvv "$1" >/dev/null 2>&1; }
 
 preflight_dmg() {
-  local info
-  if dmg_signed "$1"; then
-    info=$(codesign -dvv "$1" 2>&1)
-    contains "$info" "Authority=Developer ID Application:" || die "DMG not signed with Developer ID Application: $1"
-    contains "$info" "Timestamp=" || die "DMG signature has no secure timestamp: $1"
+  if sig_facts "$1"; then
+    [[ "$SIG_AUTH" == "Developer ID Application:"* ]] || die "DMG not signed with Developer ID Application: $1"
+    (( SIG_TS )) || die "DMG signature has no secure timestamp: $1"
   else
     warn "DMG is unsigned: notarization accepts it, but sign it (codesign --sign ID --timestamp) for a primary-signature Gatekeeper check"
   fi
@@ -125,7 +119,7 @@ assess() {
   case "$k" in
     app) args=(-t exec) ;;
     pkg) args=(-t install) ;;
-    dmg) dmg_signed "$p" || { warn "unsigned DMG: no Gatekeeper primary-signature check"; return 0; }
+    dmg) sig_facts "$p" || { warn "unsigned DMG: no Gatekeeper primary-signature check"; return 0; }
          args=(-t open --context context:primary-signature) ;;
     *) die "assess: unexpected kind $k" ;;
   esac

@@ -27,17 +27,14 @@ NOTARY_AUTH_LABEL=""
 
 # notary_auth_init — resolve credentials into the NOTARY_AUTH array. Dies on missing or partial config.
 notary_auth_init() {
-  local missing=()
+  local missing=() key=0
   NOTARY_AUTH=()
   NOTARY_AUTH_LABEL=""
 
-  if [[ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY:-}${APPLE_API_ISSUER:-}" ]]; then
-    [[ -n "${APPLE_API_KEY_PATH:-}" ]] || missing+=(APPLE_API_KEY_PATH)
-    [[ -n "${APPLE_API_KEY:-}" ]] || missing+=(APPLE_API_KEY)
-    (( ${#missing[@]} == 0 )) || die "incomplete API key credentials, missing: ${missing[*]}"
-    [[ -f "$APPLE_API_KEY_PATH" ]] || die "APPLE_API_KEY_PATH does not exist: $APPLE_API_KEY_PATH"
+  team_api_key || key=$?   # dies on a partial key
+  if (( key != 1 )); then
     NOTARY_AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY")
-    if [[ -n "${APPLE_API_ISSUER:-}" ]]; then
+    if (( key == 0 )); then
       NOTARY_AUTH+=(--issuer "$APPLE_API_ISSUER")
       NOTARY_AUTH_LABEL="API key $APPLE_API_KEY (team key, issuer $APPLE_API_ISSUER)"
     else

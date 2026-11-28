@@ -18,7 +18,7 @@ for a in "$@"; do
 done
 if (( display )) && [[ "${FAKE_DEVID:-0}" == 1 || "${FAKE_DIST:-0}" == 1 ]]; then
   out="$(/usr/bin/codesign "${args[@]}" 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
-  printf '%s\n' "$out" | sed -E 's/flags=0x[0-9a-f]+\([^)]*\)/flags=0x10000(runtime)/' >&2
+  printf '%s\n' "$out" | sed -E -e 's/flags=0x[0-9a-f]+\([^)]*\)/flags=0x10000(runtime)/' -e '/^Signature=adhoc$/d' -e '/^TeamIdentifier=not set$/d' >&2
   if [[ "${FAKE_DIST:-0}" == 1 ]]; then
     printf '%s\n' "Authority=Apple Distribution: Test Corp (TEAMID)" "Authority=Apple Worldwide Developer Relations Certification Authority" >&2
   else

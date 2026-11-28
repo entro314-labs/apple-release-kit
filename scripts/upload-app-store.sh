@@ -37,8 +37,8 @@ case "$FILE" in
 esac
 
 load_env "${RELEASE_ENV:-release.env}"
-require_vars APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
-[[ -f "$APPLE_API_KEY_PATH" ]] || die "APPLE_API_KEY_PATH not found: $APPLE_API_KEY_PATH"
+require_vars APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH   # altool needs a team key: the issuer too
+team_api_key
 need_cmd xcrun
 AUTH=(--api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER" --p8-file-path "$APPLE_API_KEY_PATH")
 

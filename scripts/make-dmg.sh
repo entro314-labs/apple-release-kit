@@ -14,7 +14,6 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 TEMPLATE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/templates/dmg-layout.applescript"
-PLISTBUDDY=/usr/libexec/PlistBuddy
 
 usage() {
   cat <<'EOF'
@@ -58,7 +57,6 @@ EOF
 
 APP="" OUT="" VOLNAME="" BACKGROUND="" VOLICON="" EULA="" LAYOUT="finder" SIGN_ID="" ALLOW_UNSTAPLED=0
 
-need_arg() { [[ $# -ge 2 && -n "$2" ]] || die "$1 requires a value"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --app)        need_arg "$@"; APP="$2"; shift 2 ;;
@@ -188,18 +186,8 @@ detach_image() {
   DEV="" MNT=""
 }
 
-cdhash_of() {
-  local d
-  d="$(codesign -dvvv "$1" 2>&1)" || return 1
-  sed -n 's/^CDHash=//p' <<<"$d"
-}
-
-# stapled PATH: 0 when a notarization ticket is stapled (stapler exits 65 when there is none).
-stapled() {
-  local out
-  out="$(xcrun stapler validate "$1" 2>&1)" || return 1
-  contains "$out" "worked"
-}
+# cdhash_of PATH — the CDHash of PATH's signature; fails when it has none.
+cdhash_of() { sig_facts "$1" && [[ -n "$SIG_CDHASH" ]] && printf '%s\n' "$SIG_CDHASH"; }
 
 # layout_written: 0 once Finder has written .DS_Store, including the background alias when one is used.
 layout_written() {
@@ -218,8 +206,7 @@ custom_icon_flag() {
 # ---------------------------------------------------------------- 1. check the input app
 log "checking $APP"
 out="$(codesign --verify --deep --strict --verbose=2 "$APP" 2>&1)" || die "app signature does not verify: $out"
-SRC_CDHASH="$(cdhash_of "$APP")" || die "cannot read the code signature of $APP"
-[[ -n "$SRC_CDHASH" ]] || die "cannot read the CDHash of $APP"
+SRC_CDHASH="$(cdhash_of "$APP")" || die "cannot read the CDHash of $APP"
 if stapled "$APP"; then
   ok "notarization ticket stapled to $APP_ITEM"
 elif (( ALLOW_UNSTAPLED )); then
@@ -229,8 +216,10 @@ else
 fi
 
 if [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
-  ids="$(security find-identity -v -p codesigning 2>&1)" || die "security find-identity failed: $ids"
-  contains "$ids" "$SIGN_ID" || die "signing identity not in the keychain search list: $SIGN_ID"
+  rc=0; find_identity "$SIGN_ID" || rc=$?
+  (( rc != 1 )) || die "signing identity not in the keychain search list: $SIGN_ID"
+  (( rc == 0 )) || die "signing identity '$SIGN_ID' is ambiguous; use its SHA-1:"$'\n'"$ID_ROWS"
+  SIGN_ID="$ID_SHA"
 fi
 
 # ---------------------------------------------------------------- 2. stage
@@ -368,10 +357,8 @@ if [[ -n "$SIGN_ID" ]]; then
     die "codesign of the DMG failed: $out"
   done
   out="$(codesign --verify --strict --verbose=2 "$FINAL" 2>&1)" || die "DMG signature does not verify: $out"
-  details="$(codesign -dvv "$FINAL" 2>&1)" || die "codesign -dvv failed on the DMG: $details"
-  authority="$(sed -n 's/^Authority=//p' <<<"$details")"
-  [[ -n "$authority" ]] || authority="ad-hoc"
-  log "DMG signed: ${authority%%$'\n'*}"
+  sig_facts "$FINAL" || die "codesign -dvvv failed on the DMG: $SIG_OUT"
+  log "DMG signed: ${SIG_AUTH:-ad-hoc}"
 else
   log "DMG left unsigned (pass --sign to sign it; recommended, not required for notarization)"
 fi

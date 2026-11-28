@@ -24,18 +24,16 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-PB=/usr/libexec/PlistBuddy
 
 usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 STACK="" DIR="." VERSION="" BUILD=""
-need_val() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --stack)   need_val "$@"; STACK="$2"; shift 2 ;;
-    --dir)     need_val "$@"; DIR="$2"; shift 2 ;;
-    --version) need_val "$@"; VERSION="$2"; shift 2 ;;
-    --build)   need_val "$@"; BUILD="$2"; shift 2 ;;
+    --stack)   need_arg "$@"; STACK="$2"; shift 2 ;;
+    --dir)     need_arg "$@"; DIR="$2"; shift 2 ;;
+    --version) need_arg "$@"; VERSION="$2"; shift 2 ;;
+    --build)   need_arg "$@"; BUILD="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *)         die "unknown argument: $1 (see --help)" ;;
   esac
@@ -51,6 +49,8 @@ load_env "${RELEASE_ENV:-release.env}"
 if [[ "$STACK" != expo && ( -n "$VERSION" || -n "$BUILD" ) ]]; then
   die "--version/--build are for --stack expo only; pass them to build-app.sh (MARKETING_VERSION/CURRENT_PROJECT_VERSION)"
 fi
+[[ -z "$VERSION" || "$VERSION" =~ $VERSION_RE ]] || die "--version '$VERSION': use at most three period-separated integers (e.g. 1.4.2)"
+[[ -z "$BUILD" || "$BUILD" =~ $VERSION_RE ]] || die "--build '$BUILD': use an integer (or at most three period-separated integers)"
 export CI=1
 
 # js_tool NAME ARGS... — the project's own copy of a JavaScript CLI, never a download.
@@ -94,8 +94,8 @@ case "$STACK" in
     if [[ -n "$VERSION" || -n "$BUILD" ]]; then
       info="$DIR/ios/$(basename "$out" .xcworkspace)/Info.plist"
       [[ -f "$info" ]] || die "no $info to write the versions into"
-      [[ -z "$VERSION" ]] || "$PB" -c "Set :CFBundleShortVersionString $VERSION" "$info"
-      [[ -z "$BUILD" ]] || "$PB" -c "Set :CFBundleVersion $BUILD" "$info"
+      [[ -z "$VERSION" ]] || "$PLISTBUDDY" -c "Set :CFBundleShortVersionString $VERSION" "$info"
+      [[ -z "$BUILD" ]] || "$PLISTBUDDY" -c "Set :CFBundleVersion $BUILD" "$info"
       ok "versions written to ios/$(basename "$(dirname "$info")")/Info.plist: ${VERSION:-unchanged} (${BUILD:-unchanged})"
     fi
     ;;

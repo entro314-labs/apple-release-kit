@@ -180,25 +180,21 @@ ent_forbidden() {
 }
 
 # sig_details PATH LABEL [MAIN_TEAM]: authority / team / timestamp / hardened runtime of one
-# code object. Sets SIG_TEAM. A MAIN_TEAM argument marks nested code, which must match it.
-SIG_TEAM=""
+# code object (sig_facts sets SIG_TEAM). A MAIN_TEAM argument marks nested code, which must match it.
 sig_details() {
-  local path="$1" label="$2" main_team="${3:-}" out rc=0 adhoc=0 exe_type=1 auth
-  SIG_TEAM=""
-  # -dvv prints the Authority lines (-dv does not).
-  out="$(codesign -dvv "$path" 2>&1)" || rc=$?
-  if (( rc != 0 )); then
-    bad "$label: not signed or unreadable signature"; indent "$out" 3; fix "sign inside-out with scripts/sign.sh"; return 0
+  local path="$1" label="$2" main_team="${3:-}" adhoc exe_type=1 auth
+  if ! sig_facts "$path"; then
+    SIG_TEAM=""
+    bad "$label: not signed or unreadable signature"; indent "$SIG_OUT" 3; fix "sign inside-out with scripts/sign.sh"; return 0
   fi
-  contains "$out" "Signature=adhoc" && adhoc=1
-  SIG_TEAM="$(printf '%s\n' "$out" | sed -n 's/^TeamIdentifier=//p' | head -1)"
+  adhoc=$SIG_ADHOC
   if [[ ! -d "$path" ]] && ! contains "$(file -b "$path" 2>/dev/null || true)" "executable"; then exe_type=0; fi
 
   if (( adhoc )); then
     gate "$ALLOW_ADHOC" "$label: ad-hoc signature (no Developer ID, no timestamp)"
   else
     if [[ -z "$main_team" ]]; then
-      auth="$(printf '%s\n' "$out" | sed -n 's/^Authority=//p' | head -1)"
+      auth="$SIG_AUTH"
       if [[ "$auth" == "Developer ID Application:"* ]]; then
         ok "$label: $auth"
       else
@@ -214,7 +210,7 @@ sig_details() {
         fix "re-sign nested code with the app's identity, inside-out (scripts/sign.sh)"
       fi
     fi
-    if contains "$out" "Timestamp="; then
+    if (( SIG_TS )); then
       [[ -n "$main_team" ]] || ok "$label: secure timestamp"
     else
       bad "$label: no secure timestamp ('Signed Time' is not one); notarization rejects it"
@@ -223,7 +219,7 @@ sig_details() {
   fi
   # Hardened runtime is required on executables: the flags= field of the CodeDirectory line.
   if (( exe_type )); then
-    if printf '%s\n' "$out" | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null; then
+    if (( SIG_RT )); then
       [[ -n "$main_team" ]] || ok "$label: hardened runtime"
     else
       if (( adhoc )); then gate "$ALLOW_ADHOC" "$label: hardened runtime not enabled"
@@ -303,9 +299,12 @@ check_links() {
 pf_toolchain() {
   local dev out c
   log "toolchain"
-  dev="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
-  if [[ "$dev" == *.app/Contents/Developer* ]]; then ok "developer dir: $dev"
+  if dev="$(find_developer_dir)"; then
+    ok "developer dir: $dev"
+    # The checks below use the Xcode the build scripts would use.
+    [[ "$dev" == "$(xcode-select -p 2>/dev/null || true)" ]] || export DEVELOPER_DIR="$dev"
   else
+    dev="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
     bad "developer dir is '${dev:-nothing}', not a full Xcode (Command Line Tools lack notarytool, stapler, xcodebuild)"
     fix "sudo xcode-select -s /Applications/Xcode.app/Contents/Developer   (or export DEVELOPER_DIR)"
   fi
@@ -320,7 +319,7 @@ pf_toolchain() {
   for c in codesign security ditto hdiutil shasum otool lipo plutil xmllint git file pkgutil pkgbuild productsign spctl curl python3; do
     command -v "$c" >/dev/null 2>&1 || bad "required command not found: $c"
   done
-  [[ -x /usr/libexec/PlistBuddy ]] || bad "/usr/libexec/PlistBuddy missing"
+  [[ -x "$PLISTBUDDY" ]] || bad "$PLISTBUDDY missing"
   if command -v create-dmg >/dev/null 2>&1; then info "create-dmg: $(command -v create-dmg)"
   else info "create-dmg not installed (only for Finder-layout DMGs: brew install create-dmg)"; fi
 }
@@ -340,24 +339,12 @@ pf_config() {
   else ok "BUNDLE_ID $BUNDLE_ID"; fi
 }
 
-# resolve_identity VALUE PREFIX LABEL: match against "security find-identity -v" over all policies
-# ("-p codesigning" hides Developer ID Installer). Sets ID_SHA, ID_NAME; returns 1 after reporting.
-ID_SHA=""; ID_NAME=""
+# resolve_identity VALUE PREFIX LABEL: find_identity, then require one PREFIX identity of
+# APPLE_TEAM_ID. Sets ID_SHA, ID_NAME; returns 1 after reporting.
 resolve_identity() {
-  local want="$1" prefix="$2" label="$3" all valid line sha name shas="" n=0 re upper
-  re='^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40})[[:space:]]+"(.*)"'
-  upper="$(printf '%s' "$want" | tr '[:lower:]' '[:upper:]')"
-  ID_SHA=""; ID_NAME=""
-  valid="$(security find-identity -v 2>&1 || true)"
-  while IFS= read -r line; do
-    [[ "$line" =~ $re ]] || continue
-    sha="${BASH_REMATCH[1]}"; name="${BASH_REMATCH[2]}"
-    if [[ "$upper" == "$sha" ]] || contains "$name" "$want"; then
-      contains "$shas" "$sha" && continue          # same identity listed from several keychains
-      shas="$shas $sha"; n=$((n + 1)); ID_SHA="$sha"; ID_NAME="$name"
-    fi
-  done <<< "$valid"
-  if (( n == 0 )); then
+  local want="$1" prefix="$2" label="$3" all rc=0
+  find_identity "$want" || rc=$?
+  if (( rc == 1 )); then
     all="$(security find-identity 2>&1 || true)"
     if contains "$all" "$want"; then
       bad "$label '$want' is in the keychain but NOT valid (expired, revoked, or untrusted chain)"
@@ -372,8 +359,8 @@ resolve_identity() {
     fi
     return 1
   fi
-  if (( n > 1 )); then
-    bad "$label '$want' is ambiguous: $n identities match"
+  if (( rc == 2 )); then
+    bad "$label '$want' is ambiguous: $(printf '%s\n' "$ID_ROWS" | wc -l | tr -d ' ') identities match"
     fix "set it to the SHA-1 of the one to use (security find-identity -v)"
     return 1
   fi
@@ -784,7 +771,7 @@ verify_app() {
 
   # 6. Notarization: stapled ticket (offline), Gatekeeper (if assessments are on), online check.
   if [[ "$staple" == 1 ]]; then
-    if out="$(xcrun stapler validate "$app" 2>&1)" && contains "$out" "worked"; then ok "$label: ticket stapled"
+    if stapled "$app"; then ok "$label: ticket stapled"
     else
       gate "$ALLOW_UNNOTARIZED" "$label: no stapled notarization ticket"
       fix "notarize and staple the .app BEFORE zipping/packaging it (scripts/notarize.sh); Sparkle and Homebrew copy the app out of the DMG, so the app needs its own ticket"
@@ -937,7 +924,7 @@ verify_dmg() {
   else
     soft "$label: DMG is not signed (allowed; recommended: codesign -s 'Developer ID Application: Name (TEAMID)' --timestamp App.dmg)"
   fi
-  if out="$(xcrun stapler validate "$dmg" 2>&1)" && contains "$out" "worked"; then ok "$label: ticket stapled"
+  if stapled "$dmg"; then ok "$label: ticket stapled"
   elif (( signed )); then
     gate "$ALLOW_UNNOTARIZED" "$label: signed DMG has no stapled ticket"
     fix "notarize the DMG itself (tickets are keyed by code-directory hash; a DMG built after the app's submission needs its own), then: xcrun stapler staple App.dmg"
@@ -983,7 +970,7 @@ verify_pkg() {
     gate "$ALLOW_ADHOC" "$label: not signed with Developer ID Installer"; indent "$out" 4
     fix "productsign --sign 'Developer ID Installer: Name (TEAMID)' --timestamp in.pkg out.pkg (scripts/make-pkg.sh)"
   fi
-  if out="$(xcrun stapler validate "$pkg" 2>&1)" && contains "$out" "worked"; then ok "$label: ticket stapled"
+  if stapled "$pkg"; then ok "$label: ticket stapled"
   else gate "$ALLOW_UNNOTARIZED" "$label: no stapled ticket"; fix "notarize the signed pkg, then: xcrun stapler staple App.pkg"; fi
   if [[ "$GK_ENABLED" == 1 ]]; then
     if out="$(spctl -a -vv -t install "$pkg" 2>&1)" && contains "$out" "accepted"; then ok "$label: spctl -t install accepted"

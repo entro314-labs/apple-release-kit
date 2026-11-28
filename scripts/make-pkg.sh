@@ -9,7 +9,6 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-PLISTBUDDY=/usr/libexec/PlistBuddy
 
 usage() {
   cat <<'EOF'
@@ -41,7 +40,6 @@ EOF
 
 APP="" OUT="" IDENTITY="" VERSION="" UNSIGNED=0 ALLOW_UNSTAPLED=0
 
-need_arg() { [[ $# -ge 2 && -n "$2" ]] || die "$1 requires a value"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --app)      need_arg "$@"; APP="$2"; shift 2 ;;
@@ -87,35 +85,23 @@ else
   esac
   # No -p codesigning here: that policy hides Installer identities. Resolve a name or a SHA-1 to the
   # one matching row and require a Developer ID Installer certificate there.
-  ids="$(security find-identity -v 2>&1)" || die "security find-identity failed: $ids"
-  want="$(printf '%s' "$IDENTITY" | tr '[:lower:]' '[:upper:]')"
-  rows="$(printf '%s\n' "$ids" | awk -v id="$IDENTITY" -v sha="$want" '$2 == sha || index($0, "\"" id "\"") || index($0, id "\"")' | sort -u -k2,2)"
-  [[ -n "$rows" ]] || die "installer identity not in the keychain search list: $IDENTITY (check: security find-identity -v)"
-  [[ "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" == 1 ]] || die "installer identity '$IDENTITY' is ambiguous; use its SHA-1:
-$rows"
-  contains "$rows" '"Developer ID Installer:' || die "'$IDENTITY' is not a Developer ID Installer certificate: $rows"
+  rc=0; find_identity "$IDENTITY" || rc=$?
+  (( rc != 1 )) || die "installer identity not in the keychain search list: $IDENTITY (check: security find-identity -v)"
+  (( rc == 0 )) || die "installer identity '$IDENTITY' is ambiguous; use its SHA-1:"$'\n'"$ID_ROWS"
+  [[ "$ID_NAME" == "Developer ID Installer:"* ]] || die "'$IDENTITY' is not a Developer ID Installer certificate: $ID_NAME"
 fi
 
 # ---------------------------------------------------------------- helpers
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/make-pkg.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-cdhash_of() {
-  local d
-  d="$(codesign -dvvv "$1" 2>&1)" || return 1
-  sed -n 's/^CDHash=//p' <<<"$d"
-}
-stapled() {
-  local out
-  out="$(xcrun stapler validate "$1" 2>&1)" || return 1
-  contains "$out" "worked"
-}
+# cdhash_of PATH — the CDHash of PATH's signature; fails when it has none.
+cdhash_of() { sig_facts "$1" && [[ -n "$SIG_CDHASH" ]] && printf '%s\n' "$SIG_CDHASH"; }
 
 # ---------------------------------------------------------------- 1. check the input app
 log "checking $APP"
 out="$(codesign --verify --deep --strict --verbose=2 "$APP" 2>&1)" || die "app signature does not verify: $out"
-SRC_CDHASH="$(cdhash_of "$APP")" || die "cannot read the code signature of $APP"
-[[ -n "$SRC_CDHASH" ]] || die "cannot read the CDHash of $APP"
+SRC_CDHASH="$(cdhash_of "$APP")" || die "cannot read the CDHash of $APP"
 if stapled "$APP"; then
   ok "notarization ticket stapled to $APP_ITEM"
 elif (( ALLOW_UNSTAPLED )); then

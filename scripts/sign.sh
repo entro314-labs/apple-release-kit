@@ -73,30 +73,29 @@ esac
 
 ADHOC=0
 [[ "$IDENTITY" == "-" ]] && ADHOC=1
+SIGN_WITH="$IDENTITY"
 
 # --- identity: must resolve to exactly one valid identity ---------------------------------------
 if (( ADHOC )); then
   warn "ad-hoc signature: for local testing only; Gatekeeper and the notary service reject it"
 else
-  ids=$(security find-identity -v -p codesigning ${KC:+"$KC"}) || die "security find-identity failed"
-  matches=$(printf '%s\n' "$ids" | grep -F -- "$IDENTITY" || true)
-  n=0; [[ -z "$matches" ]] || n=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
-  if (( n == 0 )); then
-    printf '%s\n' "$ids" >&2
-    die "identity not found among valid code-signing identities: $IDENTITY
+  rc=0; find_identity "$IDENTITY" "$KC" || rc=$?
+  if (( rc == 1 )); then
+    security find-identity -v ${KC:+"$KC"} >&2 || true
+    die "identity not found among valid identities: $IDENTITY
   causes: private key missing (certificate imported without its key), certificate expired/revoked,
   Developer ID G2 intermediate missing, or the keychain is not in the search list (pass --keychain)"
   fi
-  (( n == 1 )) || { printf '%s\n' "$matches" >&2; die "identity is ambiguous ($n matches): pass the SHA-1 instead"; }
-  id_name=$(printf '%s\n' "$matches" | sed -n 's/.*"\(.*\)".*/\1/p')
-  log "identity: $id_name"
-  contains "$id_name" "Developer ID Application:" \
+  (( rc == 0 )) || { printf '%s\n' "$ID_ROWS" >&2; die "identity is ambiguous: pass the SHA-1 instead"; }
+  log "identity: $ID_NAME"
+  SIGN_WITH="$ID_SHA"   # the SHA-1 cannot be ambiguous when the name is in two keychains
+  contains "$ID_NAME" "Developer ID Application:" \
     || warn "not a Developer ID Application identity: fine for development, rejected by notarization"
 fi
 
 # Ad-hoc code has no Team ID: under the hardened runtime, library validation refuses every embedded
 # dylib/framework ("different Team IDs") and the app dies at launch. Ad-hoc builds get no runtime.
-CS=(--force --sign "$IDENTITY")
+CS=(--force --sign "$SIGN_WITH")
 (( ADHOC )) || CS+=(--options runtime --timestamp)
 [[ -z "$KC" ]] || CS+=(--keychain "$KC")
 
@@ -188,13 +187,12 @@ log "verifying"
 out=$(codesign --verify --deep --strict --verbose=2 "$APP" 2>&1) || { printf '%s\n' "$out" >&2; die "codesign --verify failed: $APP"; }
 
 gta_re='get-task-allow</key>[[:space:]]*<true/>'
-rt_re='flags=0x[0-9a-f]+\([^)]*runtime'
 bad=0
 for p in ${TARGETS[@]+"${TARGETS[@]}"} "$APP"; do
-  info=$(codesign -dvv "$p" 2>&1) || { printf '%s\n' "$info" >&2; die "cannot read signature: $p"; }
+  sig_facts "$p" || { printf '%s\n' "$SIG_OUT" >&2; die "cannot read signature: $p"; }
   if (( ! ADHOC )); then
-    [[ "$info" =~ $rt_re ]] || { warn "no hardened runtime: $p"; bad=1; }
-    contains "$info" "Timestamp=" || { warn "no secure timestamp: $p"; bad=1; }
+    (( SIG_RT )) || { warn "no hardened runtime: $p"; bad=1; }
+    (( SIG_TS )) || { warn "no secure timestamp: $p"; bad=1; }
     if [[ "$(entitlements_xml "$p")" =~ $gta_re ]]; then warn "com.apple.security.get-task-allow is set (debug build?): $p"; bad=1; fi
   fi
 done
@@ -223,7 +221,7 @@ fi
 if (( ADHOC )); then
   ok "ad-hoc signed: $APP (${#TARGETS[@]} nested item(s))"
 else
-  auth=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p')
-  ok "signed by ${auth%%$'\n'*}; ${#TARGETS[@]} nested item(s) signed inside-out"
+  sig_facts "$APP" || die "cannot read signature: $APP"
+  ok "signed by $SIG_AUTH; ${#TARGETS[@]} nested item(s) signed inside-out"
 fi
 printf '%s\n' "$APP"

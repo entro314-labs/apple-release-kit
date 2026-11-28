@@ -10,6 +10,11 @@
 - `build-app.sh --source` to name the workspace or project explicitly.
 
 ### Changed
+- One implementation each, in `lib/common.sh`, for identity lookup, reading a code signature,
+  the staple check, choosing the Xcode, and the App Store Connect API key. Visible effects:
+  sign.sh and make-dmg.sh sign with the resolved SHA-1, so an identity present in two keychains is
+  no longer ambiguous; a partial API key (ID without .p8 or the reverse) is refused by every script;
+  doctor.sh checks the same Xcode the build would use; prepare-ios.sh validates --version/--build.
 - Credential variables use the names tauri-release-kit and Tauri's bundler use, so one set of
   repository secrets serves both kits: `APPLE_API_KEY` (was NOTARY_KEY_ID), `APPLE_API_ISSUER`
   (NOTARY_ISSUER), `APPLE_API_KEY_PATH` (NOTARY_KEY_PATH), `APPLE_API_KEY_BASE64`

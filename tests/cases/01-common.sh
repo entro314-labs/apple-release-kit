@@ -52,3 +52,38 @@ vg() { "$SH" -c 'source "$1"; version_gt "$2" "$3"' _ "$COMMON" "$1" "$2"; }
 vg 1.2.0 1.2.0-beta.1 && vg 1.10 1.9 && vg 1.2.0-beta.11 1.2.0-beta.2 && vg 1.2.0-rc.1 1.2.0-beta.9 && \
   vg 1.0.0-alpha.1 1.0.0-alpha && vg 12 11 && ! vg 1.2 1.2.0 && ! vg 1.2.0-beta.1 1.2.0 && ! vg 1.9 1.10
 check "version_gt: release > its prereleases, numeric parts, 1.2 == 1.2.0"
+
+# find_identity: SHA-1 in any case, part of a name, none, several (security stub: two identities).
+run "$SH" -c 'source "$1"; find_identity 1111111111111111111111111111111111111111; r1=$?; n1=$ID_NAME
+  find_identity "Installer: Test"; r2=$?; s2=$ID_SHA; find_identity Nobody; r3=$?; find_identity "Test Corp"; r4=$?
+  echo "$r1|$n1|$r2|$s2|$r3|$r4|$(printf "%s\n" "$ID_ROWS" | wc -l | tr -d " ")"' _ "$COMMON"
+[[ "$OUT" == "0|Developer ID Application: Test Corp (TEAMID)|0|2222222222222222222222222222222222222222|1|2|2" ]]
+check "find_identity: SHA-1 or name part; 1 for none, 2 (with every row) for several"
+run "$SH" -c 'source "$1"; find_identity aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; echo "rc=$?"' _ "$COMMON"
+[[ "$OUT" == "rc=1" ]]
+check "find_identity: an unknown SHA-1 matches nothing"
+# sig_facts: one parser for codesign -dvvv.
+run env FAKE_DEVID=1 "$SH" -c 'source "$1"; sig_facts "$2" && echo "$SIG_AUTH|$SIG_TEAM|$SIG_TS|$SIG_RT|$SIG_ADHOC|${SIG_CDHASH:+cdhash}"' _ "$COMMON" "$FX/bin/tool"
+[[ $RC == 0 && "$OUT" == "Developer ID Application: Test Corp (TEAMID)|TEAMID|1|1|0|cdhash" ]]
+check "sig_facts: leaf authority, team, timestamp, runtime, CDHash of a Developer ID signature"
+run "$SH" -c 'source "$1"; sig_facts "$2" && echo "[$SIG_AUTH]|$SIG_TS|$SIG_ADHOC"' _ "$COMMON" "$FX/bin/tool"
+[[ $RC == 0 && "$OUT" == "[]|0|1" ]]
+check "sig_facts: an ad-hoc signature has no authority and no timestamp"
+run "$SH" -c 'source "$1"; sig_facts "$2"; echo "rc=$?"' _ "$COMMON" "$D/notes.txt"
+[[ "$OUT" == "rc=1" ]]
+check "sig_facts: 1 for unsigned files"
+# team_api_key: complete team key, none, individual key, partial key.
+echo key > "$D/AuthKey_T.p8"
+tk() { env "$@" "$SH" -c 'source "$1"; team_api_key; echo "rc=$?"' _ "$COMMON"; }
+[[ "$(tk APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_PATH="$D/AuthKey_T.p8")" == rc=0 && "$(tk X=1)" == rc=1 \
+  && "$(tk APPLE_API_KEY=K APPLE_API_KEY_PATH="$D/AuthKey_T.p8")" == rc=2 ]]
+check "team_api_key: 0 team key, 1 none, 2 individual key"
+run env APPLE_API_ISSUER=I "$SH" -c 'source "$1"; team_api_key; echo reached' _ "$COMMON"
+[[ $RC == 1 && "$ERR" == *"missing: APPLE_API_KEY APPLE_API_KEY_PATH"* ]]
+check "team_api_key dies on a partial key"
+run env APPLE_API_KEY=K APPLE_API_KEY_PATH="$D/none.p8" "$SH" -c 'source "$1"; team_api_key; echo reached' _ "$COMMON"
+[[ $RC == 1 && "$ERR" == *"APPLE_API_KEY_PATH does not exist"* ]]
+check "team_api_key dies when the .p8 is missing"
+run env DEVELOPER_DIR="$D/no-xcode" "$SH" -c 'source "$1"; find_developer_dir; echo "rc=$?"' _ "$COMMON"
+[[ "$OUT" == "rc=1" ]]
+check "find_developer_dir: a DEVELOPER_DIR without xcodebuild is refused, not replaced"

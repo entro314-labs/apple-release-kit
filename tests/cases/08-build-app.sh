@@ -2,7 +2,7 @@
 # build-app.sh --kind xcode against the xcodebuild stub: archive/export arguments, ExportOptions,
 # manual vs automatic signing, version read-back, refusals.
 
-D="$ROOT/build-app"; mkdir -p "$D/Fake.xcodeproj"
+D="$ROOT/build-app"; mkdir -p "$D/Fake.xcodeproj"; echo key > "$D/AuthKey_ABC123.p8"
 export STUB_DEVDIR="$ROOT/devdir"
 mkdir -p "$STUB_DEVDIR/usr/bin"; cp "$TESTS/stubs/xcodebuild" "$STUB_DEVDIR/usr/bin/xcodebuild"
 export STUB_APP="$FX/xcode/TestApp.app"

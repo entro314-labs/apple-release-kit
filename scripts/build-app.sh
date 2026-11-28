@@ -17,8 +17,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-PB=/usr/libexec/PlistBuddy
-VERSION_RE='^[0-9]+(\.[0-9]+){0,2}$'   # at most three period-separated integers (ITMS-90060)
 
 usage() {
   cat <<'EOF'
@@ -71,15 +69,14 @@ EOF
 }
 
 KIND="" OUT="" VERSION="" BUILD="" UNIVERSAL=0 PLATFORM=macos SOURCE=""
-need_val() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --kind)      need_val "$@"; KIND="$2"; shift 2 ;;
-    --out)       need_val "$@"; OUT="$2"; shift 2 ;;
-    --version)   need_val "$@"; VERSION="$2"; shift 2 ;;
-    --build)     need_val "$@"; BUILD="$2"; shift 2 ;;
-    --platform)  need_val "$@"; PLATFORM="$2"; shift 2 ;;
-    --source)    need_val "$@"; SOURCE="$2"; shift 2 ;;
+    --kind)      need_arg "$@"; KIND="$2"; shift 2 ;;
+    --out)       need_arg "$@"; OUT="$2"; shift 2 ;;
+    --version)   need_arg "$@"; VERSION="$2"; shift 2 ;;
+    --build)     need_arg "$@"; BUILD="$2"; shift 2 ;;
+    --platform)  need_arg "$@"; PLATFORM="$2"; shift 2 ;;
+    --source)    need_arg "$@"; SOURCE="$2"; shift 2 ;;
     --universal) UNIVERSAL=1; shift ;;
     -h|--help)   usage; exit 0 ;;
     *)           die "unknown argument: $1 (see --help)" ;;
@@ -138,32 +135,11 @@ run_logged() {
 
 # plist_set PLIST KEY TYPE VALUE — Set, or Add when the key is absent.
 plist_set() {
-  if "$PB" -c "Print :$2" "$1" >/dev/null 2>&1; then
-    "$PB" -c "Set :$2 \"$4\"" "$1"
+  if "$PLISTBUDDY" -c "Print :$2" "$1" >/dev/null 2>&1; then
+    "$PLISTBUDDY" -c "Set :$2 \"$4\"" "$1"
   else
-    "$PB" -c "Add :$2 $3 \"$4\"" "$1"
+    "$PLISTBUDDY" -c "Add :$2 $3 \"$4\"" "$1"
   fi
-}
-
-# Xcode refuses to run from Command Line Tools ("tool 'xcodebuild' requires Xcode").
-resolve_developer_dir() {
-  local sel cand
-  if [[ -n "${DEVELOPER_DIR:-}" ]]; then
-    [[ -x "$DEVELOPER_DIR/usr/bin/xcodebuild" ]] || die "DEVELOPER_DIR=$DEVELOPER_DIR contains no usr/bin/xcodebuild"
-    export DEVELOPER_DIR
-    return 0
-  fi
-  sel="$(xcode-select -p 2>/dev/null || true)"
-  if [[ -n "$sel" && -x "$sel/usr/bin/xcodebuild" ]]; then return 0; fi
-  # Only real Xcode bundles: /Applications may also hold look-alikes such as Xcodes.app.
-  for cand in /Applications/Xcode.app/Contents/Developer /Applications/Xcode-beta.app/Contents/Developer \
-              /Applications/Xcode*.app/Contents/Developer; do
-    [[ -x "$cand/usr/bin/xcodebuild" ]] || continue
-    export DEVELOPER_DIR="$cand"
-    warn "xcode-select points at '${sel:-nothing}' (no xcodebuild); using DEVELOPER_DIR=$cand"
-    return 0
-  done
-  die "no full Xcode found (xcode-select: '${sel:-unset}'). Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
 }
 
 # check_universal APP — every Mach-O (executables, dylibs, framework binaries) must carry both slices.
@@ -221,8 +197,8 @@ verify_ipa() {
   check_versions "$app/Info.plist"
   [[ -f "$app/embedded.mobileprovision" ]] || die "$(basename "$app") has no embedded.mobileprovision"
   out="$(codesign --verify --strict --verbose=2 "$app" 2>&1)" || { printf '%s\n' "$out" >&2; die "codesign --verify --strict failed for $(basename "$app")"; }
-  out="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed for $(basename "$app")"
-  contains "$out" "Authority=Apple Distribution" || contains "$out" "Authority=iPhone Distribution" \
+  sig_facts "$app" || die "codesign -dvvv failed for $(basename "$app")"
+  [[ "$SIG_AUTH" == "Apple Distribution"* || "$SIG_AUTH" == "iPhone Distribution"* ]] \
     || die "$(basename "$app") is not signed for distribution (Apple Distribution); check the export signing"
   ents="$(codesign -d --entitlements - --xml "$app" 2>&1)" || { printf '%s\n' "$ents" >&2; die "cannot read the entitlements of $(basename "$app")"; }
   if [[ "$ents" =~ $re ]]; then
@@ -232,15 +208,16 @@ verify_ipa() {
 }
 
 # xcode_auth — XC_AUTH=(-allowProvisioningUpdates [App Store Connect API key flags]) for automatic signing.
-# xcodebuild needs the key id, issuer and .p8 together; an incomplete set is not passed (Xcode then
-# falls back to its signed-in account), and that is said out loud instead of happening silently.
+# xcodebuild needs a team key (with its issuer); an individual key is not passed (Xcode then falls
+# back to its signed-in account), and that is said out loud instead of happening silently.
 xcode_auth() {
+  local rc=0
   XC_AUTH=(-allowProvisioningUpdates)
-  if [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
-    XC_AUTH+=(-authenticationKeyPath "$APPLE_API_KEY_PATH" -authenticationKeyID "$APPLE_API_KEY" -authenticationKeyIssuerID "$APPLE_API_ISSUER")
-  elif [[ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY:-}" ]]; then
-    warn "API key not passed to xcodebuild: it needs APPLE_API_KEY_PATH, APPLE_API_KEY and APPLE_API_ISSUER (a team key); using Xcode's signed-in account"
-  fi
+  team_api_key || rc=$?
+  case "$rc" in
+    0) XC_AUTH+=(-authenticationKeyPath "$APPLE_API_KEY_PATH" -authenticationKeyID "$APPLE_API_KEY" -authenticationKeyIssuerID "$APPLE_API_ISSUER") ;;
+    2) warn "API key not passed to xcodebuild: an individual key (no APPLE_API_ISSUER) cannot sign in; using Xcode's signed-in account" ;;
+  esac
 }
 
 # xcode_source — XC_SRC=(-project P | -workspace W) from PROJECT or WORKSPACE (exactly one).
@@ -257,11 +234,11 @@ xcode_source() {
 add_profiles() {
   local opts="$1" pair pairs=()
   [[ -n "${EXPORT_PROVISIONING_PROFILES:-}" ]] || return 0
-  if ! "$PB" -c "Print :provisioningProfiles" "$opts" >/dev/null 2>&1; then "$PB" -c "Add :provisioningProfiles dict" "$opts"; fi
+  if ! "$PLISTBUDDY" -c "Print :provisioningProfiles" "$opts" >/dev/null 2>&1; then "$PLISTBUDDY" -c "Add :provisioningProfiles dict" "$opts"; fi
   IFS=';' read -r -a pairs <<<"$EXPORT_PROVISIONING_PROFILES"
   for pair in ${pairs[@]+"${pairs[@]}"}; do
     [[ "$pair" == *=* ]] || die "EXPORT_PROVISIONING_PROFILES: expected bundleid=profile, got: $pair"
-    "$PB" -c "Add :provisioningProfiles:${pair%%=*} string ${pair#*=}" "$opts"
+    "$PLISTBUDDY" -c "Add :provisioningProfiles:${pair%%=*} string ${pair#*=}" "$opts"
   done
 }
 
@@ -293,7 +270,7 @@ build_xcode() {
   local settings=() auth=() style archive opts exportdir apps name app out
   require_vars SCHEME APPLE_TEAM_ID
   xcode_source
-  resolve_developer_dir
+  use_developer_dir
   need_cmd xcodebuild lipo plutil ditto codesign
 
   # Signing: an explicit identity means manual export signing with that certificate; no identity
@@ -326,14 +303,14 @@ build_xcode() {
   [[ -f "$SCRIPT_DIR/../templates/ExportOptions-developer-id.plist" ]] || die "missing templates/ExportOptions-developer-id.plist"
   opts="$OUT/xcode/ExportOptions.plist"
   cp "$SCRIPT_DIR/../templates/ExportOptions-developer-id.plist" "$opts"
-  "$PB" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
-  "$PB" -c "Set :signingStyle $style" "$opts"
+  "$PLISTBUDDY" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
+  "$PLISTBUDDY" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
-    "$PB" -c "Set :signingCertificate \"$APPLE_SIGNING_IDENTITY\"" "$opts"
+    "$PLISTBUDDY" -c "Set :signingCertificate \"$APPLE_SIGNING_IDENTITY\"" "$opts"
     # Targets with restricted entitlements (iCloud, push, ...) need a Developer ID profile each.
     add_profiles "$opts"
   else
-    "$PB" -c "Delete :signingCertificate" "$opts"   # manual-only key
+    "$PLISTBUDDY" -c "Delete :signingCertificate" "$opts"   # manual-only key
   fi
   plutil -lint "$opts" >/dev/null || die "generated $opts is not a valid plist"
 
@@ -349,9 +326,9 @@ build_xcode() {
   mv "${apps[0]}" "$app"
 
   verify_app "$app"
-  out="$(codesign -dvv "$app" 2>&1)" || die "codesign -dvv failed for $app"
-  contains "$out" "Authority=Developer ID Application" || die "export is not signed by a Developer ID Application certificate"
-  [[ "$out" =~ flags=0x[0-9a-f]+\([^\)]*runtime ]] || die "export lacks the hardened runtime (set ENABLE_HARDENED_RUNTIME=YES on every target)"
+  sig_facts "$app" || die "codesign -dvvv failed for $app"
+  [[ "$SIG_AUTH" == "Developer ID Application"* ]] || die "export is not signed by a Developer ID Application certificate"
+  (( SIG_RT )) || die "export lacks the hardened runtime (set ENABLE_HARDENED_RUNTIME=YES on every target)"
 
   zip_dsyms "$archive" "$name"
   printf '%s\n' "$app"
@@ -361,7 +338,7 @@ build_ios() {
   local settings=() auth=() style archive opts exportdir ipas name ipa
   require_vars SCHEME APPLE_TEAM_ID
   xcode_source
-  resolve_developer_dir
+  use_developer_dir
   need_cmd xcodebuild plutil ditto codesign
   case "${DISTRIBUTION_IDENTITY:-}" in
     *"Developer ID"*) die "DISTRIBUTION_IDENTITY is a Developer ID certificate; App Store builds need Apple Distribution" ;;
@@ -391,8 +368,8 @@ build_ios() {
   [[ -f "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" ]] || die "missing templates/ExportOptions-app-store.plist"
   opts="$OUT/xcode/ExportOptions.plist"
   cp "$SCRIPT_DIR/../templates/ExportOptions-app-store.plist" "$opts"
-  "$PB" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
-  "$PB" -c "Set :signingStyle $style" "$opts"
+  "$PLISTBUDDY" -c "Set :teamID \"$APPLE_TEAM_ID\"" "$opts"
+  "$PLISTBUDDY" -c "Set :signingStyle $style" "$opts"
   if [[ "$style" == manual ]]; then
     plist_set "$opts" signingCertificate string "${DISTRIBUTION_IDENTITY:-Apple Distribution}"
     add_profiles "$opts"
