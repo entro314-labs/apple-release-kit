@@ -1,1 +1,0 @@
-../../../guides/03-packaging-dmg-pkg-zip.md

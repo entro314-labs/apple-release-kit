@@ -1,1 +1,0 @@
-../../../guides/09-mac-app-store.md
