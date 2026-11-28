@@ -1,0 +1,423 @@
+# Notarized macOS release: tag push or manual dispatch -> GitHub Release.
+#
+# Order matters:
+#   resolve tag -> (self-hosted: trust guard) -> checkout -> CHANGELOG gate -> release state
+#   -> keychain -> preflight -> build -> notarize + staple app -> zip / DMG -> notarize DMG
+#   -> verify -> checksums -> keychain cleanup -> draft upload -> verify downloaded draft
+#   -> publish -> post-publish verify -> tap dispatch -> rollback -> alert issue.
+# Assets are uploaded to a draft and verified before publishing, so users never see a partial
+# release; the post-publish check compares the downloaded bytes with the verified checksums.
+#
+# Scripts (scripts/*.sh) read the rest of their configuration from release.env.
+# Secrets and variables: see guides/07-ci-cd.md.
+name: Release (macOS, notarized)
+run-name: release ${{ inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (e.g. v1.2.3). This workflow never creates tags.
+        required: true
+        type: string
+      self_hosted:
+        description: Run on the self-hosted macOS runner (the tag must be on the default branch)
+        type: boolean
+        default: false
+      replace_assets:
+        description: Replace the assets of an already published release (breaks published cask/appcast checksums)
+        type: boolean
+        default: false
+      build_number:
+        description: CFBundleVersion override (default run number + BUILD_NUMBER_OFFSET)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  # Never cancel a release half-way through an upload.
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "macOS"]') || vars.MACOS_RUNNER || 'macos-26' }}
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      issues: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_KIND: ${{ vars.BUILD_KIND || 'xcode' }}
+      UNIVERSAL: ${{ vars.UNIVERSAL || 'true' }}
+      DMG_LAYOUT: ${{ vars.DMG_LAYOUT || 'plain' }}
+      HAS_TAP: ${{ vars.TAP_REPO != '' }}
+      # Notarization credentials for scripts/lib/notary-auth.sh (the .p8 itself is written by
+      # ci-keychain.sh, which exports NOTARY_KEY_PATH).
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+      NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+      NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+
+    steps:
+      - name: Resolve tag, version and build number
+        env:
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+          BUILD_NUMBER_OFFSET: ${{ vars.BUILD_NUMBER_OFFSET || '0' }}
+          REQUIRED_ARCHS_VAR: ${{ vars.REQUIRED_ARCHS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH[-prerelease]"; exit 1
+          fi
+          marketing="${BASH_REMATCH[1]}"          # CFBundleShortVersionString: three integers max
+          version="${TAG#v}"
+          build="${BUILD_NUMBER_INPUT:-$((GITHUB_RUN_NUMBER + BUILD_NUMBER_OFFSET))}"
+          [[ "$build" =~ ^[0-9]+$ ]] || { echo "::error::build number '$build' is not an integer"; exit 1; }
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          archs="$REQUIRED_ARCHS_VAR"
+          if [[ -z "$archs" ]]; then
+            if [[ "$UNIVERSAL" == true ]]; then archs="arm64 x86_64"; else archs="arm64"; fi
+          fi
+          {
+            echo "VERSION=$version"
+            echo "MARKETING_VERSION=$marketing"
+            echo "BUILD_NUMBER=$build"
+            echo "PRERELEASE=$prerelease"
+            echo "REQUIRED_ARCHS=$archs"
+            echo "DIST=$RUNNER_TEMP/dist"
+            echo "NOTARY_LOGS=$RUNNER_TEMP/notary-logs"
+          } >> "$GITHUB_ENV"
+          echo "release $TAG: version $version, CFBundleShortVersionString $marketing, CFBundleVersion $build"
+
+      # A self-hosted runner keeps state between jobs: only build commits that already reached the
+      # default branch, checked before any code from the tag runs on the machine.
+      - name: Trust guard (self-hosted)
+        if: inputs.self_hosted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$tag_sha...$default_branch" --jq .status)"
+          case "$status" in
+            identical|ahead) echo "tag $TAG ($tag_sha) is on $default_branch" ;;
+            *) echo "::error::tag $TAG ($tag_sha) is not on $default_branch (compare status: $status); refusing to build it on a self-hosted runner"; exit 1 ;;
+          esac
+
+      # persist-credentials: false keeps the token out of .git/config on persistent machines;
+      # clean: true removes leftovers from earlier jobs in a reused workspace.
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+
+      - name: CHANGELOG gate
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          [[ -f CHANGELOG.md ]] || { echo "::error::CHANGELOG.md is missing"; exit 1; }
+          # Section = lines after "## [X.Y.Z]" / "## X.Y.Z" / "## vX.Y.Z ..." up to the next "## ".
+          if ! awk -v ver="$VERSION" '
+              /^## / { if (found) exit
+                       h = $0; sub(/^##[[:space:]]+/, "", h); sub(/^\[/, "", h); sub(/^v/, "", h)
+                       split(h, a, /[][[:space:]]/)
+                       if (a[1] == ver) { found = 1; next } }
+              found { print }
+              END { if (!found) exit 3 }' CHANGELOG.md > "$notes"; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section; add it before tagging"; exit 1
+          fi
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::the CHANGELOG.md section for $VERSION is empty"; exit 1
+          fi
+          if grep -nE '^[[:space:]]*[-*][[:space:]]+(TODO|TBD)([[:space:]:]|$)' "$notes"; then
+            echo "::error::the CHANGELOG.md section for $VERSION still has TODO/TBD entries"; exit 1
+          fi
+          echo "NOTES_FILE=$notes" >> "$GITHUB_ENV"
+
+      - name: Check existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLACE_ASSETS: ${{ inputs.replace_assets || false }}
+        run: |
+          set -euo pipefail
+          if ! state="$(gh release view "$TAG" --json isDraft,isImmutable --jq '"\(.isDraft) \(.isImmutable)"' 2>&1)"; then
+            if [[ "$state" == *"release not found"* ]]; then echo "RELEASE_STATE=none" >> "$GITHUB_ENV"; exit 0; fi
+            echo "$state"; exit 1
+          fi
+          case "$state" in
+            "true "*) echo "RELEASE_STATE=draft" >> "$GITHUB_ENV" ;;
+            "false true")
+              echo "::error::release $TAG is published and immutable; its assets cannot change. Release a new version."; exit 1 ;;
+            "false false")
+              if [[ "$REPLACE_ASSETS" != true ]]; then
+                echo "::error::release $TAG is already published. Re-run with replace_assets=true to rebuild its assets (casks and appcasts that pinned the old checksums break), or release a new version."; exit 1
+              fi
+              echo "RELEASE_STATE=published" >> "$GITHUB_ENV" ;;
+            *) echo "::error::unexpected release state: $state"; exit 1 ;;
+          esac
+
+      # TEAM_ID from the repository variable wins over release.env; the result is written to
+      # GITHUB_ENV once, for every later step.
+      - name: Load release configuration
+        env:
+          TEAM_ID: ${{ vars.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/common.sh
+          load_env "${RELEASE_ENV:-release.env}"
+          require_vars APP_NAME TEAM_ID
+          for key in APP_NAME TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY; do
+            if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
+          done
+          # GitHub rewrites spaces in asset names; choose names that survive the upload unchanged.
+          echo "ASSET_BASE=${APP_NAME// /-}-$VERSION" >> "$GITHUB_ENV"
+
+      - name: Select Xcode
+        env:
+          XCODE_PATH: ${{ vars.XCODE_PATH }}
+          XCODE_MIN_MAJOR: ${{ vars.XCODE_MIN_MAJOR }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$XCODE_PATH" ]]; then
+            if [[ ! -d "$XCODE_PATH/Contents/Developer" ]]; then
+              echo "::error::XCODE_PATH '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1
+            fi
+            # DEVELOPER_DIR instead of sudo xcode-select: no sudo prompt on self-hosted runners,
+            # no machine-wide change.
+            export DEVELOPER_DIR="$XCODE_PATH/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          ver="$(xcodebuild -version)"; ver="${ver%%$'\n'*}"; major="${ver#Xcode }"; major="${major%%.*}"
+          if [[ -n "$XCODE_MIN_MAJOR" ]] && (( major < XCODE_MIN_MAJOR )); then
+            echo "::error::$ver is older than the required Xcode $XCODE_MIN_MAJOR; set XCODE_PATH"; exit 1
+          fi
+          xcrun --find notarytool
+
+      - name: Import signing identity into a temporary keychain
+        id: keychain
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_PROVISIONING_PROFILES: ${{ secrets.MACOS_PROVISIONING_PROFILES }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+        run: scripts/ci-keychain.sh setup
+
+      - name: Preflight
+        run: scripts/doctor.sh preflight --version "$MARKETING_VERSION" --build "$BUILD_NUMBER" --skip git,gh
+
+      - name: Build and sign
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          args=(--kind "$BUILD_KIND" --out "$RUNNER_TEMP/build" --version "$MARKETING_VERSION" --build "$BUILD_NUMBER")
+          if [[ "$UNIVERSAL" == true ]]; then args+=(--universal); fi
+          out="$(scripts/build-app.sh "${args[@]}")"
+          app="${out##*$'\n'}"
+          [[ -d "$app" ]] || { echo "::error::build-app.sh did not print an .app path"; exit 1; }
+          echo "APP=$app" >> "$GITHUB_ENV"
+
+      # Staple the .app before packaging: Sparkle and Homebrew copy the app out of the DMG/ZIP,
+      # and only the app's own ticket travels with it.
+      - name: Notarize and staple the app
+        timeout-minutes: 60
+        run: scripts/notarize.sh "$APP" --log-dir "$NOTARY_LOGS"
+
+      - name: Package ZIP and DMG
+        run: |
+          set -euo pipefail
+          mkdir -p "$DIST"
+          # ditto keeps symlinks and resource forks; plain "zip -r" follows symlinks and breaks
+          # framework seals ("bundle format is ambiguous").
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/$ASSET_BASE.zip"
+          scripts/make-dmg.sh --app "$APP" --out "$DIST/$ASSET_BASE.dmg" --layout "$DMG_LAYOUT" --sign "$SIGN_IDENTITY"
+
+      # The DMG is a new container built after the app's submission: its ticket is looked up by
+      # its own code-directory hash, so it needs its own submission.
+      - name: Notarize and staple the DMG
+        timeout-minutes: 60
+        run: scripts/notarize.sh "$DIST/$ASSET_BASE.dmg" --log-dir "$NOTARY_LOGS"
+
+      - name: Checksums and verification
+        run: |
+          set -euo pipefail
+          (cd "$DIST" && shasum -a 256 "$ASSET_BASE.zip" "$ASSET_BASE.dmg" > "$ASSET_BASE-SHA256SUMS.txt")
+          cat "$DIST/$ASSET_BASE-SHA256SUMS.txt"
+          scripts/doctor.sh verify "$DIST/$ASSET_BASE.zip" "$DIST/$ASSET_BASE.dmg" \
+            --version "$MARKETING_VERSION" --build "$BUILD_NUMBER" --archs "$REQUIRED_ARCHS" \
+            --sha256-file "$DIST/$ASSET_BASE-SHA256SUMS.txt"
+
+      # Signing is finished: drop the keychain now instead of keeping it for the upload steps.
+      - name: Remove temporary keychain
+        if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
+        run: scripts/ci-keychain.sh cleanup
+
+      - name: Keep notarization and build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/notary-logs
+            ${{ runner.temp }}/build/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload assets to a draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=("$DIST/$ASSET_BASE.zip" "$DIST/$ASSET_BASE.dmg" "$DIST/$ASSET_BASE-SHA256SUMS.txt")
+          title="$APP_NAME $VERSION"
+          case "$RELEASE_STATE" in
+            none)
+              # --verify-tag: without it a missing tag is created on the default branch's HEAD.
+              gh release create "$TAG" "${assets[@]}" --verify-tag --draft --title "$title" \
+                --notes-file "$NOTES_FILE" --prerelease="$PRERELEASE" ;;
+            draft|published)
+              # Unpublish first: --clobber deletes, then uploads, one asset at a time (not atomic).
+              if [[ "$RELEASE_STATE" == published ]]; then gh release edit "$TAG" --draft=true; fi
+              gh release upload "$TAG" "${assets[@]}" --clobber
+              gh release edit "$TAG" --title "$title" --notes-file "$NOTES_FILE" --prerelease="$PRERELEASE" ;;
+            *) echo "::error::unknown RELEASE_STATE '$RELEASE_STATE'"; exit 1 ;;
+          esac
+
+      - name: Verify the uploaded draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/download-draft"
+          rm -rf "$dl"; mkdir -p "$dl"
+          gh release download "$TAG" --dir "$dl" --pattern "$ASSET_BASE.zip" --pattern "$ASSET_BASE.dmg"
+          (cd "$dl" && shasum -a 256 -c "$DIST/$ASSET_BASE-SHA256SUMS.txt")
+          scripts/doctor.sh verify "$dl/$ASSET_BASE.zip" "$dl/$ASSET_BASE.dmg" \
+            --version "$MARKETING_VERSION" --build "$BUILD_NUMBER" --archs "$REQUIRED_ARCHS"
+
+      - name: Publish
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
+
+      - name: Verify the published assets
+        id: verify_published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == false ]] || { echo "::error::release is still a draft"; exit 1; }
+          dl="$RUNNER_TEMP/download-published"
+          for attempt in 1 2 3 4 5; do
+            rm -rf "$dl"; mkdir -p "$dl"
+            if gh release download "$TAG" --dir "$dl" --pattern "$ASSET_BASE.zip" --pattern "$ASSET_BASE.dmg"; then break; fi
+            if (( attempt == 5 )); then echo "::error::published assets are not downloadable"; exit 1; fi
+            sleep $((attempt * 10))
+          done
+          (cd "$dl" && shasum -a 256 -c "$DIST/$ASSET_BASE-SHA256SUMS.txt")
+          # Public repositories: fetch exactly what an anonymous user gets.
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == false ]]; then
+            for name in "$ASSET_BASE.zip" "$ASSET_BASE.dmg"; do
+              curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$dl/anon-$name" \
+                "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+              want="$(awk -v n="$name" '$2 == n {print $1}' "$DIST/$ASSET_BASE-SHA256SUMS.txt")"
+              got="$(shasum -a 256 "$dl/anon-$name")"; got="${got%% *}"
+              [[ -n "$want" && "$got" == "$want" ]] || { echo "::error::anonymous download of $name does not match ($got != $want)"; exit 1; }
+            done
+          fi
+          echo "published $TAG: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+      # Optional: tell a Homebrew tap (or any downstream repo) about the release and wait for its run.
+      # Needs vars TAP_REPO (OWNER/REPO), TAP_WORKFLOW (e.g. update-cask.yml) and secret TAP_TOKEN
+      # (fine-grained: Contents read/write + Actions read on the tap repo).
+      - name: Dispatch tap update and wait for it
+        if: env.HAS_TAP == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP_REPO: ${{ vars.TAP_REPO }}
+          TAP_WORKFLOW: ${{ vars.TAP_WORKFLOW }}
+          TAP_EVENT: ${{ vars.TAP_EVENT || 'app-release' }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::TAP_REPO is set but the TAP_TOKEN secret is empty"; exit 1; }
+          [[ -n "$TAP_WORKFLOW" ]] || { echo "::error::TAP_REPO is set but TAP_WORKFLOW is empty"; exit 1; }
+          dmg_sha="$(shasum -a 256 "$DIST/$ASSET_BASE.dmg")"; dmg_sha="${dmg_sha%% *}"
+          list_runs() {
+            gh run list -R "$TAP_REPO" --workflow "$TAP_WORKFLOW" --event repository_dispatch \
+              --limit 50 --json databaseId --jq '.[].databaseId'
+          }
+          # Remember the runs that exist now; the first new one is ours (no clock comparison).
+          before="$(list_runs)"
+          dispatched=0
+          for attempt in 1 2 3; do
+            if gh api "repos/$TAP_REPO/dispatches" -f event_type="$TAP_EVENT" \
+                 -f "client_payload[tag]=$TAG" -f "client_payload[version]=$VERSION" \
+                 -f "client_payload[asset]=$ASSET_BASE.dmg" -f "client_payload[sha256]=$dmg_sha" \
+                 -f "client_payload[repository]=$GITHUB_REPOSITORY"; then
+              dispatched=1; break
+            fi
+            sleep $((attempt * 10))
+          done
+          (( dispatched )) || { echo "::error::repository_dispatch to $TAP_REPO failed 3 times"; exit 1; }
+          run_id=""
+          for _ in $(seq 1 36); do
+            for id in $(list_runs); do
+              if ! grep -qx "$id" <<<"$before"; then run_id="$id"; break 2; fi
+            done
+            sleep 5
+          done
+          [[ -n "$run_id" ]] || { echo "::error::no $TAP_WORKFLOW run appeared in $TAP_REPO within 3 minutes"; exit 1; }
+          echo "tap run: $GITHUB_SERVER_URL/$TAP_REPO/actions/runs/$run_id"
+          if ! gh run watch -R "$TAP_REPO" "$run_id" --exit-status --interval 15; then
+            gh run view -R "$TAP_REPO" "$run_id" --log-failed || true
+            echo "::error::tap run $run_id failed; the release itself is published and verified"; exit 1
+          fi
+
+      # Only when the published release failed its own verification; a failed tap run leaves the
+      # verified release up.
+      - name: Roll back (unpublish to draft)
+        id: rollback
+        if: failure() && steps.publish.outcome == 'success' && steps.verify_published.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=true
+          echo "::warning::release $TAG reverted to draft; its assets are kept for inspection"
+
+      - name: Open or update the release-failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOMES: "draft=${{ steps.draft.outcome }} publish=${{ steps.publish.outcome }} verify_published=${{ steps.verify_published.outcome }} rollback=${{ steps.rollback.outcome }}"
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="Release $TAG failed: $url
+          Step outcomes: $OUTCOMES
+          A draft release stays hidden from users; fix the cause and re-run the workflow."
+          gh label create release-alert --color B60205 --description "Automated release failure" --force
+          existing="$(gh issue list --label release-alert --state open --search "$TAG in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Release failed: $TAG" --label release-alert --body "$body"
+          fi

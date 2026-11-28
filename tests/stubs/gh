@@ -1,0 +1,9 @@
+#!/bin/bash
+# Test stub: answers the read-only calls a dry run makes; every other call fails, so nothing is published.
+echo "gh $*" >> "${STUB_STATE:?STUB_STATE is not set}/calls.log"
+case "${1:-} ${2:-}" in
+  "auth status")  echo "Logged in to github.com (stub)"; exit 0 ;;
+  "release view") echo "release not found" >&2; exit 1 ;;
+esac
+echo "stub gh: refusing: $*" >&2
+exit 2

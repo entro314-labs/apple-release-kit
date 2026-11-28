@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Developer ID (outside the Mac App Store) entitlements for the OUTER app only.
+  Use: scripts/sign.sh with the entitlements option, or ENTITLEMENTS=path in release.env.
+  Nested helpers, XPC services and frameworks keep their own entitlements; never stamp this file
+  on them (deep signing with an entitlements file does exactly that).
+
+  The hardened runtime is on for every signed item. Every key below starts disabled; enable one by
+  deleting the comment markers around its line. An empty dict is valid and right for a plain app.
+  Never add com.apple.security.get-task-allow: notarization rejects it.
+  The App Sandbox is optional for Developer ID. If you enable it, file and network access also
+  need the sandbox keys (see templates/entitlements-app-store.plist).
+  Lint after editing: plutil -lint entitlements-developer-id.plist
+-->
+<plist version="1.0">
+<dict>
+	<!-- Runtime exceptions. Each weakens the hardened runtime; enable only with a concrete reason. -->
+
+	<!-- JIT in an embedded JavaScript engine or web view (Tauri, Electron, JS engines). Without it the web view crashes. -->
+	<!-- <key>com.apple.security.cs.allow-jit</key><true/> -->
+
+	<!-- Writable and executable memory without MAP_JIT (older V8 and Electron, some interpreters). -->
+	<!-- <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/> -->
+
+	<!-- Load dylibs, frameworks or plug-ins signed by another team or unsigned. Prefer re-signing them with your identity. -->
+	<!-- <key>com.apple.security.cs.disable-library-validation</key><true/> -->
+
+	<!-- Honour DYLD_* environment variables (developer tools only). -->
+	<!-- <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/> -->
+
+	<!-- Resource access. Each also needs its Info.plist usage-description string. -->
+
+	<!-- Microphone (NSMicrophoneUsageDescription). Screen recording needs no entitlement: TCC asks at runtime. -->
+	<!-- <key>com.apple.security.device.audio-input</key><true/> -->
+
+	<!-- Camera (NSCameraUsageDescription). -->
+	<!-- <key>com.apple.security.device.camera</key><true/> -->
+
+	<!-- Send Apple Events to other apps (NSAppleEventsUsageDescription). -->
+	<!-- <key>com.apple.security.automation.apple-events</key><true/> -->
+
+	<!-- Location (NSLocationUsageDescription), Contacts, Calendars, Photos. -->
+	<!-- <key>com.apple.security.personal-information.location</key><true/> -->
+	<!-- <key>com.apple.security.personal-information.addressbook</key><true/> -->
+	<!-- <key>com.apple.security.personal-information.calendars</key><true/> -->
+	<!-- <key>com.apple.security.personal-information.photos-library</key><true/> -->
+
+	<!-- Restricted entitlements (com.apple.developer.*: iCloud, associated domains, push, network or
+	     system extensions, persistent content capture) need a Developer ID provisioning profile at
+	     Contents/embedded.provisionprofile. When signing with codesign directly, also add the two
+	     keys below. Without the profile the app is killed at launch, although notarization passes;
+	     scripts/sign.sh refuses to finish in that case. -->
+	<!-- <key>com.apple.application-identifier</key><string>TEAMID.com.example.app</string> -->
+	<!-- <key>com.apple.developer.team-identifier</key><string>TEAMID</string> -->
+</dict>
+</plist>

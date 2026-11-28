@@ -1,0 +1,130 @@
+# Release preflight: proves the signing and notarization setup works before a tag is pushed.
+# Run it after changing any secret or the runner, and before tagging.
+#
+# Fails (exit 1) when:
+#   - a credential group is partially set (e.g. NOTARY_KEY_ID without NOTARY_KEY_BASE64), or no
+#     notarization method is configured at all (checked by scripts/ci-keychain.sh setup);
+#   - the .p12 does not import or yields no valid, unambiguous Developer ID identity of TEAM_ID;
+#   - a provisioning profile is expired, of another team, or does not cover the certificate;
+#   - any configured notarization method is rejected by Apple ("notarytool history");
+#   - the toolchain/identity checks of scripts/doctor.sh preflight fail;
+#   - TAP_REPO is set but TAP_TOKEN cannot see TAP_WORKFLOW.
+name: Release preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: Run on the self-hosted macOS runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  credentials:
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "macOS"]') || vars.MACOS_RUNNER || 'macos-26' }}
+    # Same environment as the release job, so environment-scoped secrets are the ones tested.
+    environment: release
+    timeout-minutes: 30
+    env:
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+      NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+      NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          clean: true
+
+      - name: Load release configuration
+        env:
+          TEAM_ID: ${{ vars.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/common.sh
+          load_env "${RELEASE_ENV:-release.env}"
+          require_vars TEAM_ID
+          for key in TEAM_ID SIGN_IDENTITY INSTALLER_IDENTITY; do
+            if [[ -n "${!key:-}" ]]; then echo "$key=${!key}" >> "$GITHUB_ENV"; fi
+          done
+
+      - name: Select Xcode
+        env:
+          XCODE_PATH: ${{ vars.XCODE_PATH }}
+          XCODE_MIN_MAJOR: ${{ vars.XCODE_MIN_MAJOR }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$XCODE_PATH" ]]; then
+            if [[ ! -d "$XCODE_PATH/Contents/Developer" ]]; then
+              echo "::error::XCODE_PATH '$XCODE_PATH' is not an Xcode.app; installed:"; ls -d /Applications/Xcode*.app; exit 1
+            fi
+            export DEVELOPER_DIR="$XCODE_PATH/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          ver="$(xcodebuild -version)"; ver="${ver%%$'\n'*}"; major="${ver#Xcode }"; major="${major%%.*}"
+          echo "$ver"
+          if [[ -n "$XCODE_MIN_MAJOR" ]] && (( major < XCODE_MIN_MAJOR )); then
+            echo "::error::$ver is older than the required Xcode $XCODE_MIN_MAJOR; set XCODE_PATH"; exit 1
+          fi
+
+      # Validates every credential group before touching the keychain (collect-all, exit 1 on a
+      # partial group), then imports the .p12, checks identity/team/expiry and the profiles.
+      - name: Import signing identity into a temporary keychain
+        id: keychain
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_PROVISIONING_PROFILES: ${{ secrets.MACOS_PROVISIONING_PROFILES }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+        run: scripts/ci-keychain.sh setup
+
+      # Each configured method separately: notary-auth.sh uses only the first complete one, so a
+      # broken fallback would otherwise stay unnoticed until the day it is needed.
+      - name: Validate every configured notarization method
+        run: |
+          set -euo pipefail
+          source scripts/lib/common.sh
+          source scripts/lib/notary-auth.sh
+          checked=0
+          if [[ -n "${NOTARY_KEY_PATH:-}" ]]; then
+            ( unset NOTARY_APPLE_ID NOTARY_PASSWORD NOTARY_PROFILE; notary_auth_init; notary_check )
+            checked=$((checked + 1))
+          fi
+          if [[ -n "${NOTARY_APPLE_ID:-}" ]]; then
+            ( unset NOTARY_KEY_PATH NOTARY_KEY_ID NOTARY_ISSUER NOTARY_PROFILE; notary_auth_init; notary_check )
+            checked=$((checked + 1))
+          fi
+          (( checked > 0 )) || die "no notarization method configured"
+          ok "$checked notarization method(s) accepted"
+
+      - name: Toolchain and identity preflight
+        run: scripts/doctor.sh preflight --skip git,gh
+
+      - name: Tap token
+        if: vars.TAP_REPO != ''
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP_REPO: ${{ vars.TAP_REPO }}
+          TAP_WORKFLOW: ${{ vars.TAP_WORKFLOW }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::TAP_REPO is set but the TAP_TOKEN secret is empty"; exit 1; }
+          [[ -n "$TAP_WORKFLOW" ]] || { echo "::error::TAP_REPO is set but TAP_WORKFLOW is empty"; exit 1; }
+          gh workflow view "$TAP_WORKFLOW" -R "$TAP_REPO" > /dev/null
+          echo "TAP_TOKEN can read $TAP_REPO/$TAP_WORKFLOW (dispatch needs Contents: write as well)"
+
+      - name: Remove temporary keychain
+        if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
+        run: scripts/ci-keychain.sh cleanup

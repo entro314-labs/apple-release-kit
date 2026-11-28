@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  xcodebuild -exportArchive options for Developer ID (outside the Mac App Store) distribution.
+  scripts/build-app.sh copies this file and fills it in; to use it by hand, replace TEAMID and either
+  keep signingStyle=manual with signingCertificate, or set signingStyle=automatic and delete signingCertificate.
+
+  method              developer-id. Other values: app-store-connect (not the deprecated app-store),
+                      release-testing, debugging.
+  destination         export writes the signed .app to -exportPath; upload is for App Store Connect.
+  signingStyle        manual or automatic. An archive signed manually exports manually by default.
+  signingCertificate  manual signing only: full identity name, SHA-1, or the selector
+                      "Developer ID Application" (newest installed certificate of that type).
+  provisioningProfiles (not set here) manual signing only, {bundle id: profile name or UUID}. Needed only
+                      when a target uses entitlements that require a Developer ID provisioning profile
+                      (iCloud, push, associated domains, ...).
+-->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>developer-id</string>
+	<key>destination</key>
+	<string>export</string>
+	<key>teamID</key>
+	<string>TEAMID</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>Developer ID Application</string>
+</dict>
+</plist>

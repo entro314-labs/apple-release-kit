@@ -1,0 +1,34 @@
+#!/bin/bash
+# Test stub for xcodebuild archive / -exportArchive. Writes each call's arguments, one per line, to
+# $STUB_STATE/xcodebuild.<archive|export>.args. The archive holds a copy of $STUB_APP with the
+# MARKETING_VERSION / CURRENT_PROJECT_VERSION settings applied (STUB_LITERAL=1: left as is).
+set -euo pipefail
+mode=""; archive=""; export_path=""; mv_=""; bn_=""
+for a in "$@"; do case "$a" in archive) mode="archive" ;; -exportArchive) mode="export" ;; esac; done
+[[ -n "$mode" ]] || { echo "stub xcodebuild: unsupported: $*" >&2; exit 2; }
+printf '%s\n' "$@" > "${STUB_STATE:?STUB_STATE is not set}/xcodebuild.$mode.args"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -archivePath) archive="$2"; shift 2 ;;
+    -exportPath) export_path="$2"; shift 2 ;;
+    MARKETING_VERSION=*) mv_="${1#*=}"; shift ;;
+    CURRENT_PROJECT_VERSION=*) bn_="${1#*=}"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$mode" in
+  archive)
+    app="$archive/Products/Applications/$(basename "${STUB_APP:?STUB_APP is not set}")"
+    mkdir -p "$archive/Products/Applications" "$archive/dSYMs"
+    /usr/bin/ditto "$STUB_APP" "$app"
+    if [[ "${STUB_LITERAL:-0}" != 1 ]]; then
+      [[ -z "$mv_" ]] || /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $mv_" "$app/Contents/Info.plist"
+      [[ -z "$bn_" ]] || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bn_" "$app/Contents/Info.plist"
+    fi
+    /usr/bin/codesign --force --sign - "$app" 2>/dev/null
+    echo "** ARCHIVE SUCCEEDED **" ;;
+  export)
+    mkdir -p "$export_path"
+    for a in "$archive"/Products/Applications/*.app; do /usr/bin/ditto "$a" "$export_path/$(basename "$a")"; done
+    echo "** EXPORT SUCCEEDED **" ;;
+esac

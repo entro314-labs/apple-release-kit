@@ -1,0 +1,10 @@
+#!/bin/bash
+# Test stub: find-identity lists fake identities only, so no real certificate can ever be selected.
+# Every other subcommand passes through.
+if [[ "${1:-}" == find-identity ]]; then
+  echo '  1) 1111111111111111111111111111111111111111 "Developer ID Application: Test Corp (TEAMID)"'
+  echo '  2) 2222222222222222222222222222222222222222 "Developer ID Installer: Test Corp (TEAMID)"'
+  echo '     2 valid identities found'
+  exit 0
+fi
+exec /usr/bin/security "$@"

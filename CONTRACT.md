@@ -1,0 +1,41 @@
+# Script contract (binding for all consolidated scripts)
+
+All scripts live in `consolidated/scripts/`, are bash 3.2 compatible (`#!/usr/bin/env bash`, `set -euo pipefail`),
+source `lib/common.sh` (log/ok/warn/die/need_cmd/contains/plist_get/load_env/require_vars/artifact_kind),
+print logs to stderr, print a result path (if any) as the last line on stdout, and exit non-zero on any failure.
+Configuration comes from environment variables, optionally loaded from `release.env` (see `release.env.example`)
+via `load_env`; CLI flags override env. Every script supports `-h/--help`.
+
+## Shared configuration variables (release.env)
+| Var | Meaning |
+|---|---|
+| APP_NAME | .app / scheme / DMG base name |
+| BUNDLE_ID | CFBundleIdentifier |
+| TEAM_ID | Apple team ID |
+| SIGN_IDENTITY | full `Developer ID Application: Name (TEAMID)` or SHA-1 |
+| INSTALLER_IDENTITY | `Developer ID Installer: …` (pkg only) |
+| ENTITLEMENTS | path to entitlements plist (optional) |
+| NOTARY_PROFILE | notarytool keychain profile |
+| NOTARY_KEY_PATH / NOTARY_KEY_ID / NOTARY_ISSUER | App Store Connect API key (.p8); ISSUER omitted for individual keys |
+| NOTARY_APPLE_ID / NOTARY_PASSWORD | Apple ID + app-specific password (fallback); team from TEAM_ID |
+| NOTARY_KEYCHAIN | non-default keychain holding the profile (CI temp keychain) |
+| PROJECT / WORKSPACE / SCHEME | Xcode build inputs |
+| GH_REPO | owner/repo for releases |
+| APPCAST_URL | expected SUFeedURL |
+| SPARKLE_PUBLIC_KEY | expected SUPublicEDKey |
+
+## Scripts and their interfaces
+| Script | Owner theme | Interface |
+|---|---|---|
+| `lib/common.sh` | shared | helpers above |
+| `lib/notary-auth.sh` | signing | source; `notary_auth_init` fills array `NOTARY_AUTH` (precedence: API key → Apple ID → profile; adds `--keychain` when NOTARY_KEYCHAIN set); `notary_submit FILE LOGBASE` submits without --wait, writes LOGBASE.submission-id, waits, reads `info`, returns 0 only on Accepted, else fetches LOGBASE.log.json and returns 1; `notary_check` validates creds via `notarytool history` |
+| `sign.sh` | signing | `sign.sh --app PATH [--identity ID] [--entitlements FILE] [--keychain KC]` inside-out signing (Mach-O, dylibs, frameworks incl. Sparkle helpers, XPC, appex, helper apps, then the app), hardened runtime + timestamp, then verifies |
+| `notarize.sh` | signing | `notarize.sh ARTIFACT [--no-staple] [--log-dir DIR]`: app→ditto zip→submit→staple app; dmg/pkg→submit→staple; zip→submit (re-zip after stapling the app inside if it contains one); bare Mach-O→zip→submit, no staple. Then `stapler validate` + spctl assessment by kind (skipped with a warning when `spctl --status` says assessments disabled) |
+| `make-dmg.sh` | packaging | `make-dmg.sh --app PATH --out FILE.dmg [--volname N] [--background PNG] [--volicon ICNS] [--eula TXT] [--layout finder|plain] [--sign IDENTITY]` builds from an already notarized+stapled app; verifies; does not notarize |
+| `make-pkg.sh` | packaging | `make-pkg.sh --app PATH --out FILE.pkg --identity INSTALLER_ID [--version V]` |
+| `build-app.sh` | build systems | `build-app.sh --kind xcode|swiftpm --out DIR [--version V --build N] [--universal]`; xcode = archive + exportArchive(developer-id): SIGN_IDENTITY set → manual (archive with `CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=$SIGN_IDENTITY`; ExportOptions `signingStyle` manual, `signingCertificate`, `provisioningProfiles` from `EXPORT_PROVISIONING_PROFILES="bundleid=profile;…"`), unset → automatic (`-allowProvisioningUpdates`, API key flags when NOTARY_KEY_PATH/ID/ISSUER are all set); swiftpm = universal build + bundle assembly + `sign.sh`. Prints the .app path |
+| `doctor.sh` | preflight | `doctor.sh preflight [--version V] [--public]` collects all environment failures; `doctor.sh verify ARTIFACT...` verifies app/zip/dmg/pkg exactly as users receive them (unpack/mount); exits non-zero on any failure |
+| `appcast.py` | release | `appcast.py insert --appcast F --version V --build N --url U --signature S --length L [--notes-file F] [--min-os X] [--channel C]`, `appcast.py max-build --appcast F`, `appcast.py check --appcast F` |
+| `release.sh` | release | resumable orchestrator: `release.sh run VERSION [--from STEP|--only STEP] [--dry-run]`, `release.sh status VERSION`; calls the scripts above |
+| `ci/release.yml`, `ci/preflight.yml` | CI | GitHub Actions; call the scripts above; temp keychain setup via `scripts/ci-keychain.sh` |
+| `ci-keychain.sh` | CI | `ci-keychain.sh setup [--no-notary]` (imports base64 .p12 from env into a temp keychain, prepends to search list, saves original list, installs profiles, writes the .p8; exports CI_KEYCHAIN, SIGN_IDENTITY as SHA-1, NOTARY_KEY_PATH) / `ci-keychain.sh cleanup` (removes only its own keychain from the current search list, deletes it, the .p8 and the profiles it installed). Neither changes the default or login keychain |

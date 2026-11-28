@@ -1,0 +1,18 @@
+#!/bin/bash
+# Test stub for Sparkle's sign_update: the "signature" is the file's SHA-512 (64 bytes, base64),
+# so it has the right shape and --verify detects changed bytes. No key is read.
+verify=0; pos=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --ed-key-file|--account) shift 2 ;;
+    --verify) verify=1; shift ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+[[ -f "${pos[0]:-}" ]] || { echo "stub sign_update: no such file: ${pos[0]:-}" >&2; exit 1; }
+sig="$(openssl dgst -sha512 -binary "${pos[0]}" | base64)"
+if (( verify )); then
+  [[ "${pos[1]:-}" == "$sig" ]] || { echo "stub sign_update: signature does not match" >&2; exit 1; }
+  exit 0
+fi
+printf 'sparkle:edSignature="%s" length="%s"\n' "$sig" "$(stat -f%z "${pos[0]}")"
