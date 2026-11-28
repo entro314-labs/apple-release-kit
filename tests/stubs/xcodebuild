@@ -4,7 +4,7 @@
 # MARKETING_VERSION / CURRENT_PROJECT_VERSION settings applied (STUB_LITERAL=1: left as is).
 # With -destination generic/platform=iOS the archive holds $STUB_IOS_APP instead (a flat iOS-style
 # bundle, signed with $STUB_ENTITLEMENTS when set), and the export writes Payload/<App>.app into
-# <Name>.ipa. The export records the first PATH entry in $STUB_STATE/xcodebuild.export.path.
+# <Name>.ipa. STUB_ARCHIVE_ERROR=MSG fails the archive with "error: MSG". The export records the first PATH entry in $STUB_STATE/xcodebuild.export.path.
 set -euo pipefail
 mode=""; archive=""; export_path=""; mv_=""; bn_=""; ios=0
 for a in "$@"; do case "$a" in archive) mode="archive" ;; -exportArchive) mode="export" ;; generic/platform=iOS) ios=1 ;; esac; done
@@ -21,6 +21,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "$mode" in
   archive)
+    if [[ -n "${STUB_ARCHIVE_ERROR:-}" ]]; then echo "error: $STUB_ARCHIVE_ERROR"; echo "** ARCHIVE FAILED **"; exit 65; fi
     if (( ios )); then
       app="$archive/Products/Applications/$(basename "${STUB_IOS_APP:?STUB_IOS_APP is not set}")"
       mkdir -p "$archive/Products/Applications" "$archive/dSYMs/x.dSYM"

@@ -116,6 +116,13 @@ run_logged() {
   if ! "$@" >"$logf" 2>&1; then
     grep -E -m 20 '(^| )(error|fatal error):' "$logf" >&2 || true
     tail -n 30 "$logf" >&2
+    # Automatic signing signs the archive with a development profile, which Apple only issues to a
+    # team with at least one registered device. An unsigned archive is no way around it: the export
+    # then signs without the target's entitlements (associated domains, push, ...), silently.
+    if grep -q "has no devices from which to generate a provisioning profile" "$logf"; then
+      warn "automatic signing needs one registered device on the team (Certificates, Identifiers & Profiles > Devices),"
+      warn "or sign Release manually with an App Store profile and set EXPORT_PROVISIONING_PROFILES"
+    fi
     die "$name failed; full log: $logf"
   fi
 }

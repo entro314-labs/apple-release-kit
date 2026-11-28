@@ -134,3 +134,6 @@ check "ios with --kind swiftpm refused"
 run "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --universal --out "$D/x"
 [[ $RC == 1 && "$ERR" == *"--universal is macOS-only"* ]]
 check "ios with --universal refused"
+run env "${IOS_ENV[@]}" STUB_ARCHIVE_ERROR="Communication with Apple failed: Your team has no devices from which to generate a provisioning profile." "$SH" "$SCRIPTS/build-app.sh" --kind xcode --platform ios --out "$D/ios-nodev"
+[[ $RC == 1 && "$ERR" == *"needs one registered device"* && "$ERR" == *"EXPORT_PROVISIONING_PROFILES"* ]]
+check "ios: automatic signing without registered devices explains both ways out"
