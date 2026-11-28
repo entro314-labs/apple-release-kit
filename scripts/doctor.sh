@@ -13,6 +13,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/sparkle.sh
+source "$SCRIPT_DIR/lib/sparkle.sh"
 
 usage() {
   cat <<'EOF'
@@ -464,24 +466,7 @@ pf_entitlements() {
   ent_forbidden "$ENTITLEMENTS" "$(basename "$ENTITLEMENTS")"
 }
 
-# find_sparkle_tool NAME: print the path of a Sparkle CLI tool, or nothing.
-find_sparkle_tool() {
-  local name="$1" c cands=()
-  [[ -n "${SPARKLE_BIN:-}" ]] && cands+=("$SPARKLE_BIN/$name")
-  c="$(command -v "$name" 2>/dev/null || true)"; [[ -n "$c" ]] && cands+=("$c")
-  for c in "$PWD"/.build/artifacts/sparkle/Sparkle/bin/"$name" \
-           "$HOME"/Library/Developer/Xcode/DerivedData/*/SourcePackages/artifacts/sparkle/Sparkle/bin/"$name" \
-           /opt/homebrew/Caskroom/sparkle/*/bin/"$name" /usr/local/Caskroom/sparkle/*/bin/"$name"; do
-    cands+=("$c")
-  done
-  for c in ${cands[@]+"${cands[@]}"}; do
-    if [[ -x "$c" ]]; then printf '%s' "$c"; return 0; fi
-  done
-  return 0
-}
-
 pf_sparkle() {
-  local gk have
   log "Sparkle"
   if [[ -z "${APPCAST_URL:-}" && -z "${SPARKLE_PUBLIC_KEY:-}" ]]; then
     if [[ "$PUBLIC" == 1 ]]; then soft "APPCAST_URL and SPARKLE_PUBLIC_KEY unset: installs of this build get no in-app update path"
@@ -496,26 +481,16 @@ pf_sparkle() {
   if [[ ! "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
     bad "SPARKLE_PUBLIC_KEY is not a base64 Ed25519 public key (44 characters); DSA keys are obsolete"
   fi
-  if [[ -n "${SPARKLE_PRIVATE_KEY:-}${SPARKLE_KEY_FILE:-}" ]]; then
-    info "Sparkle key from SPARKLE_PRIVATE_KEY/SPARKLE_KEY_FILE: release.sh checks it against SPARKLE_PUBLIC_KEY by signing"
-    return 0
-  fi
-  gk="$(find_sparkle_tool generate_keys)"
-  if [[ -z "$gk" ]]; then
-    bad "Sparkle generate_keys not found"
-    fix "set SPARKLE_BIN to Sparkle's bin directory, resolve packages (xcodebuild -resolvePackageDependencies), or: brew install --cask sparkle"
-    return 0
-  fi
-  # generate_keys -p exits 0 even when the keychain holds no key: compare the printed key.
-  local acct=()
-  [[ -z "${SPARKLE_ACCOUNT:-}" ]] || acct=(--account "$SPARKLE_ACCOUNT")
-  have="$("$gk" ${acct[@]+"${acct[@]}"} -p 2>/dev/null || true)"; have="${have//[$'\r\n']/}"
-  if [[ "$have" == "$SPARKLE_PUBLIC_KEY" ]]; then
-    ok "Sparkle private key in the keychain matches SPARKLE_PUBLIC_KEY"
+  local problem src=keychain
+  if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then src=SPARKLE_PRIVATE_KEY; elif [[ -n "${SPARKLE_KEY_FILE:-}" ]]; then src=SPARKLE_KEY_FILE; fi
+  # sparkle_key_problem dies (non-zero, message on stderr) when openssl cannot check Ed25519.
+  if ! problem="$(sparkle_key_problem)"; then
+    bad "the Sparkle key from $src could not be checked (see above)"
+  elif [[ -z "$problem" ]]; then
+    ok "Sparkle signing key ($src) matches SPARKLE_PUBLIC_KEY"
   else
-    bad "Sparkle EdDSA key missing or MISMATCHED (keychain: ${have:-<none>}, expected: $SPARKLE_PUBLIC_KEY)"
-    fix "restore the backed-up private key: $gk -f PRIVATE_KEY_FILE; re-check with: $gk -p"
-    fix "do NOT generate a new key: every installed copy pins the old public key and would never update again"
+    bad "$problem"
+    fix "restore the backed-up private key; do NOT generate a new one: every installed copy pins the old public key"
   fi
 }
 

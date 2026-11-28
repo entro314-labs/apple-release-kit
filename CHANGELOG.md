@@ -15,6 +15,10 @@
   sign.sh and make-dmg.sh sign with the resolved SHA-1, so an identity present in two keychains is
   no longer ambiguous; a partial API key (ID without .p8 or the reverse) is refused by every script;
   doctor.sh checks the same Xcode the build would use; prepare-ios.sh validates --version/--build.
+- release.sh's preflight is doctor.sh preflight alone (it kept its own copies of the git, gh, feed
+  and Sparkle checks); `release.sh run --skip-checks LIST` passes skips through. doctor.sh now
+  checks a Sparkle key from SPARKLE_KEY_FILE/SPARKLE_PRIVATE_KEY by signing a probe, and finds
+  sign_update the same way for both scripts (`lib/sparkle.sh`).
 - Credential variables use the names tauri-release-kit and Tauri's bundler use, so one set of
   repository secrets serves both kits: `APPLE_API_KEY` (was NOTARY_KEY_ID), `APPLE_API_ISSUER`
   (NOTARY_ISSUER), `APPLE_API_KEY_PATH` (NOTARY_KEY_PATH), `APPLE_API_KEY_BASE64`

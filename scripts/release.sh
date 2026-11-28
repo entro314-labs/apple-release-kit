@@ -2,11 +2,12 @@
 # release.sh — resumable release runner for a Developer ID + Sparkle macOS app.
 #
 #   release.sh run VERSION [--from STEP | --only STEP] [--dry-run] [--skip-notarize]
-#                          [--build N] [--channel NAME] [--env FILE]
+#                          [--build N] [--channel NAME] [--skip-checks LIST] [--env FILE]
 #   release.sh status VERSION [--dry-run] [--env FILE]
 #
 # Steps, in order (each one writes a marker when it succeeds; a re-run skips finished steps):
-#   preflight        doctor.sh preflight + release checks (clean pushed tree, gh auth, Sparkle key, feed)
+#   preflight        doctor.sh preflight (toolchain, identity, notary, clean pushed tree, tag, gh,
+#                    feed, Sparkle key)
 #   bump             choose the build number: newest published sparkle:version + 1 (or --build N)
 #   notes            seed release notes; GATE: stops (exit 3) until the draft sentinel is removed
 #   build            build-app.sh --version VERSION --build N (version injected at build time)
@@ -31,6 +32,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$HERE/lib/common.sh"
+# shellcheck source=lib/sparkle.sh
+source "$HERE/lib/sparkle.sh"
 
 STEPS=(preflight bump notes build verify-app notarize-app dmg notarize-dmg sparkle-sign
        github-release appcast verify-published archive)
@@ -56,6 +59,7 @@ flags for run:
   --skip-notarize   skip Apple's notary service (implies --dry-run; output is not distributable)
   --build N         override the computed build number (must exceed every published build)
   --channel NAME    prerelease channel (sparkle:channel + GitHub prerelease); never "stable"
+  --skip-checks L   doctor.sh preflight checks to skip, comma-separated (e.g. git in CI on a tag)
   --env FILE        configuration file (default: <repo root>/release.env)
 
 steps: preflight bump notes build verify-app notarize-app dmg notarize-dmg sparkle-sign
@@ -67,7 +71,7 @@ EOF
 
 # ------------------------------------------------------------------ state helpers --
 VERSION=""; TAG=""; WORK=""; ART=""; STATE=""; LOGS=""; NOTES=""
-DRY_RUN=0; SKIP_NOTARIZE=0; FROM_STEP=""; ONLY_STEP=""; BUILD_OVERRIDE=""; ENV_FILE=""
+DRY_RUN=0; SKIP_NOTARIZE=0; FROM_STEP=""; ONLY_STEP=""; BUILD_OVERRIDE=""; ENV_FILE=""; SKIP_CHECKS=""
 
 marker()    { printf '%s/%s.done' "$STATE" "$1"; }
 step_done() { [[ -f "$(marker "$1")" ]]; }
@@ -115,53 +119,6 @@ asset_base() {
     printf '%s-%s' "$name" "$VERSION"
 }
 
-resolve_sparkle_bin() {
-    if [[ -z "${SPARKLE_BIN:-}" ]]; then
-        local p; p="$(command -v sign_update || true)"
-        [[ -n "$p" ]] || die "Sparkle tools not found: set SPARKLE_BIN to the directory holding sign_update
-  (SwiftPM: find ~/Library/Developer/Xcode/DerivedData -path '*artifacts/sparkle/Sparkle/bin' -type d)"
-        SPARKLE_BIN="$(dirname "$p")"
-    fi
-    [[ -x "$SPARKLE_BIN/sign_update" ]] || die "no executable sign_update in SPARKLE_BIN=$SPARKLE_BIN"
-    export SPARKLE_BIN
-}
-
-# sparkle_sign_update ARGS... — sign_update with the configured key source.
-# SPARKLE_PRIVATE_KEY (CI secret) goes through stdin, never through a file or argv.
-sparkle_sign_update() {
-    if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
-        printf '%s' "$SPARKLE_PRIVATE_KEY" | "$SPARKLE_BIN/sign_update" --ed-key-file - "$@"
-    elif [[ -n "${SPARKLE_KEY_FILE:-}" ]]; then
-        "$SPARKLE_BIN/sign_update" --ed-key-file "$SPARKLE_KEY_FILE" "$@"
-    else
-        "$SPARKLE_BIN/sign_update" --account "${SPARKLE_ACCOUNT:-ed25519}" "$@"
-    fi
-}
-
-# ed25519_verify FILE SIG_BASE64 PUBKEY_BASE64 — check an EdDSA signature over FILE with openssl,
-# independently of sign_update and of where its key came from. Sparkle signs the raw file bytes.
-ed25519_verify() {
-    local d rc=0
-    d="$(mktemp -d "${TMPDIR:-/tmp}/ed25519.XXXXXX")"
-    # DER SubjectPublicKeyInfo header for a raw 32-byte Ed25519 key (RFC 8410), then the key.
-    { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$3" | openssl base64 -d -A; } > "$d/pub.der"
-    printf '%s' "$2" | openssl base64 -d -A > "$d/sig"
-    if ! openssl pkey -pubin -inform DER -in "$d/pub.der" -out "$d/pub.pem" 2>/dev/null; then
-        rm -rf "$d"; die "SPARKLE_PUBLIC_KEY is not a base64 Ed25519 public key"
-    fi
-    openssl pkeyutl -verify -pubin -inkey "$d/pub.pem" -rawin -in "$1" -sigfile "$d/sig" >/dev/null 2>&1 || rc=$?
-    if (( rc != 0 )); then
-        # Tell a wrong key apart from an openssl that cannot do Ed25519 (LibreSSL builds).
-        printf x > "$d/t.in"
-        if ! openssl genpkey -algorithm ed25519 -out "$d/t.pem" 2>/dev/null \
-           || ! openssl pkeyutl -sign -inkey "$d/t.pem" -rawin -in "$d/t.in" -out "$d/t.sig" 2>/dev/null; then
-            rm -rf "$d"; die "$(command -v openssl) cannot verify Ed25519 signatures; put OpenSSL 3 first on PATH (brew install openssl)"
-        fi
-    fi
-    rm -rf "$d"
-    return "$rc"
-}
-
 git_clean_or_die() {
     local st; st="$(git status --porcelain)"
     [[ -z "$st" ]] || die "working tree is not clean; commit or stash first:
@@ -207,64 +164,19 @@ json_field() {
 # ===================================================================== steps ====
 step_preflight() {
     case "$BUILD_KIND" in xcode|swiftpm) ;; *) die "BUILD_KIND must be xcode or swiftpm, got '$BUILD_KIND'" ;; esac
-    need_cmd git gh python3 xmllint curl shasum ditto codesign xcrun hdiutil lipo
-    resolve_sparkle_bin
+    need_cmd git gh python3 xmllint curl shasum ditto codesign xcrun hdiutil lipo openssl
+    [[ -n "$(find_sparkle_tool sign_update)" ]] || die "Sparkle sign_update not found: set SPARKLE_BIN to the directory holding it
+  (SwiftPM: find ~/Library/Developer/Xcode/DerivedData -path '*artifacts/sparkle/Sparkle/bin' -type d)"
 
-    # git, gh, appcast and sparkle are checked below with release semantics doctor.sh does not
-    # know: a tag already at HEAD (release-kit tagged it), a draft this run resumes, the first
-    # feed, and a key from env/file (compared by signing, below).
+    # doctor.sh is the one preflight: release branch, clean and pushed tree, tag free or at HEAD
+    # (release-kit tagged it), no published release (a draft is resumed), the feed (missing on a
+    # first release) and the Sparkle key, whatever its source.
+    local skip=scripts
+    [[ -z "$SKIP_CHECKS" ]] || skip="$skip,$SKIP_CHECKS"
     log "doctor.sh preflight"
-    "$HERE/doctor.sh" preflight --version "$VERSION" --public --skip git,gh,appcast,sparkle,scripts >&2 \
+    "$HERE/doctor.sh" preflight --version "$VERSION" --public --appcast "$APPCAST_FILE" \
+        --remote "$GIT_REMOTE" --tag-prefix "$TAG_PREFIX" --skip "$skip" >&2 \
         || die "doctor.sh preflight reported failures (fix them, then re-run)"
-
-    local fails=() out st
-    out="$(gh auth status 2>&1)" || fails+=("gh is not authenticated: gh auth login")
-    out="$(git status --porcelain)"; [[ -z "$out" ]] || fails+=("working tree is not clean")
-    if [[ -z "${APPCAST_PUBLISH_CMD:-}" ]]; then
-        git symbolic-ref -q HEAD >/dev/null || fails+=("detached HEAD: the feed is published by pushing a branch")
-    fi
-    git fetch --quiet --tags "$GIT_REMOTE" || fails+=("git fetch $GIT_REMOTE failed")
-    out="$(git branch -r --contains HEAD 2>/dev/null || true)"
-    [[ -n "$out" ]] || fails+=("HEAD is not on $GIT_REMOTE; push it first")
-    st="$(remote_tag_commit "$TAG")"
-    if [[ -n "$st" && "$st" != "$(git rev-parse HEAD)" ]]; then
-        fails+=("tag $TAG already exists on $GIT_REMOTE at $st (not HEAD); a published version is never re-tagged — bump the version")
-    fi
-    if [[ -f "$APPCAST_FILE" ]]; then
-        python3 "$HERE/appcast.py" check --appcast "$APPCAST_FILE" >/dev/null \
-            || fails+=("$APPCAST_FILE does not validate (appcast.py check)")
-    else
-        warn "$APPCAST_FILE does not exist: this is treated as the first release"
-    fi
-
-    # The key that signs updates must be the one every installed copy trusts.
-    if [[ -n "${SPARKLE_PRIVATE_KEY:-}${SPARKLE_KEY_FILE:-}" ]]; then
-        if [[ -n "${SPARKLE_KEY_FILE:-}" && ! -r "$SPARKLE_KEY_FILE" ]]; then
-            fails+=("SPARKLE_KEY_FILE is not readable")
-        else
-            # Sign a scratch file with the configured key and check the signature against the
-            # public key every installed copy pins: a wrong key file fails here, not after publishing.
-            local probe sig
-            probe="$(mktemp "${TMPDIR:-/tmp}/sparkle-probe.XXXXXX")"; printf 'sparkle key probe\n' > "$probe"
-            out="$(sparkle_sign_update "$probe" 2>&1)" || fails+=("sign_update failed with the configured key: $out")
-            sig="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<< "$out")"
-            if [[ -n "$sig" ]] && ! ed25519_verify "$probe" "$sig" "$SPARKLE_PUBLIC_KEY"; then
-                fails+=("the Sparkle key from ${SPARKLE_KEY_FILE:+SPARKLE_KEY_FILE}${SPARKLE_PRIVATE_KEY:+SPARKLE_PRIVATE_KEY} does not match SPARKLE_PUBLIC_KEY: installed copies would reject every update it signs")
-            fi
-            rm -f "$probe"
-        fi
-    else
-        [[ -x "$SPARKLE_BIN/generate_keys" ]] || fails+=("no generate_keys in $SPARKLE_BIN")
-        # Older generate_keys exit 0 with an error on stdout when no key exists: compare output.
-        out="$("$SPARKLE_BIN/generate_keys" --account "${SPARKLE_ACCOUNT:-ed25519}" -p 2>&1 || true)"
-        out="${out//[$'\r\n']/}"
-        [[ "$out" == "$SPARKLE_PUBLIC_KEY" ]] || fails+=("Sparkle key in the keychain ('$out') does not match SPARKLE_PUBLIC_KEY. Restore the backed-up key (generate_keys -f FILE); never generate a new one")
-    fi
-
-    if (( ${#fails[@]} )); then
-        local f; for f in "${fails[@]}"; do printf '  - %s\n' "$f" >&2; done
-        die "preflight: ${#fails[@]} problem(s)"
-    fi
     ok "preflight passed"
 }
 
@@ -455,7 +367,6 @@ step_notarize_dmg() {
 step_sparkle_sign() {
     local dmg line sig len size sha
     var_req dmg dmg; dmg="$REPLY"
-    resolve_sparkle_bin
     line="$(sparkle_sign_update "$dmg")" || die "sign_update failed: $line"
     sig="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<< "$line")"
     len="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<< "$line")"
@@ -622,7 +533,6 @@ step_verify_published() {
     var_req sig sparkle-sign; sig="$REPLY"
     var_req build bump; build="$REPLY"
     var_req dmg dmg; dmg="$REPLY"
-    resolve_sparkle_bin
     vdir="$WORK/verify"; rm -rf "$vdir"; mkdir -p "$vdir"
     dl="$vdir/$(basename "$dmg")"
 
@@ -751,6 +661,7 @@ main() {
             --only)          needs_value "$@"; ONLY_STEP="$2"; shift ;;
             --build)         needs_value "$@"; BUILD_OVERRIDE="$2"; shift ;;
             --channel)       needs_value "$@"; channel_flag="$2"; shift ;;
+            --skip-checks)   needs_value "$@"; SKIP_CHECKS="$2"; shift ;;
             --env)           needs_value "$@"; ENV_FILE="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift ;;
             -h|--help)       usage; exit 0 ;;
             *) usage; die "unknown flag '$1'" ;;

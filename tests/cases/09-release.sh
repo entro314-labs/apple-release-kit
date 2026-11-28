@@ -80,8 +80,8 @@ check "rehearsal: every step marked in the dry-run state only"
   has_arg "$STUB_STATE/xcodebuild.archive.args" MARKETING_VERSION=1.1.0 && \
   has_arg "$STUB_STATE/xcodebuild.archive.args" CODE_SIGN_STYLE=Manual
 check "rehearsal: build 11 (published 10 + 1) built through build-app.sh with manual signing"
-grep -qx "doctor.sh preflight --version 1.1.0 --public --skip git,gh,appcast,sparkle,scripts env=$REPO/release.env" "$STUB_STATE/calls.log"
-check "rehearsal: doctor preflight called without the checks release.sh does itself, RELEASE_ENV exported"
+grep -qx "doctor.sh preflight --version 1.1.0 --public --appcast appcast.xml --remote origin --tag-prefix v --skip scripts env=$REPO/release.env" "$STUB_STATE/calls.log"
+check "rehearsal: doctor is the whole preflight (git, gh, feed, Sparkle key included), RELEASE_ENV exported"
 P="$W/dryrun/appcast-preview.xml"
 run python3 "$SCRIPTS/appcast.py" check --appcast "$P" --build 11 --url "https://github.com/OWNER/REPO/releases/download/v1.1.0/Test-App-1.1.0.dmg" \
   --length "$(stat -f%z "$W/dryrun/Test-App-1.1.0.dmg")" --signature "$(cat "$W/state-dryrun/vars/sig")"
@@ -100,10 +100,29 @@ check "status: prints the dry-run state dir, every step done"
 run "$SH" "$REL" status 1.1.0
 [[ $RC == 0 && "$ERR" != *"done  "* && "$ERR" == *"not chosen yet"* ]]
 check "status of the real run: nothing done yet"
-run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/other.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only preflight
-[[ $RC == 1 && "$ERR" == *"does not match SPARKLE_PUBLIC_KEY"* ]]
-check "Sparkle key file that does not match SPARKLE_PUBLIC_KEY: refused in preflight"
 run env RELEASE_NOTES_REVIEWED=1 FAKE_DEVID=1 STUB_APP="$RAPP" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REL" run 1.1.0 --skip-notarize --only bump --build 12
 [[ $RC == 0 && "$(cat "$W/state-dryrun/vars/build")" == 12 && -f "$W/state-dryrun/bump.done" && ! -e "$W/state-dryrun/build.done" && ! -e "$W/state-dryrun/appcast.done" ]]
 check "--only bump clears every later marker: no feed item for a build the DMG does not hold"
 cd "$ROOT" || exit 2
+
+# The real doctor.sh as release.sh's whole preflight (the recorder above hid that they disagreed):
+# release-kit's tag already at HEAD and pushed, a key file, the first release (no feed yet) and a
+# draft left by an earlier run all pass; a key file that does not match SPARKLE_PUBLIC_KEY does not.
+# Machine checks (toolchain, identity, notary, entitlements, config) are skipped: they need real
+# certificates and are covered in 06-doctor.
+REAL="$D/realkit"; ditto "$SCRIPTS" "$REAL/scripts"; rm -rf "$REAL/scripts/__pycache__"
+cd "$REPO" || exit 2
+git -C "$REPO" tag v1.1.0 && git -C "$REPO" push -q origin v1.1.0
+PF_ENV=(RELEASE_BRANCH=main GH_REPO=acme/test-app APPCAST_URL=https://updates.test-app.dev/appcast.xml
+  APPCAST_FILE=first-release-appcast.xml STUB_GH_RELEASE=draft)
+PF_SKIP=toolchain,identity,notary,entitlements,config
+run env "${PF_ENV[@]}" STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REAL/scripts/release.sh" run 1.1.0 --dry-run --only preflight --skip-checks "$PF_SKIP"
+[[ $RC == 0 && "$ERR" == *"tag v1.1.0 on origin points at HEAD"* && "$ERR" == *"first release"* && \
+  "$ERR" == *"exists as a draft"* && "$ERR" == *"Sparkle signing key (SPARKLE_KEY_FILE) matches"* ]]
+check "real doctor preflight: tag at HEAD, key file, first release and an existing draft all pass"
+run env "${PF_ENV[@]}" STUB_SPARKLE_PEM="$D/other.pem" "$SH" "$REAL/scripts/release.sh" run 1.1.0 --dry-run --only preflight --skip-checks "$PF_SKIP"
+[[ $RC == 1 && "$ERR" == *"SPARKLE_KEY_FILE does not match SPARKLE_PUBLIC_KEY"* ]]
+check "real doctor preflight: a Sparkle key file that does not match SPARKLE_PUBLIC_KEY is refused"
+run env "${PF_ENV[@]}" STUB_GH_RELEASE= STUB_SPARKLE_PEM="$D/sparkle.pem" "$SH" "$REAL/scripts/release.sh" run 1.1.0 --dry-run --only preflight --skip-checks "$PF_SKIP,bogus"
+[[ $RC == 1 && "$ERR" == *"unknown check 'bogus'"* ]]
+check "--skip-checks reaches doctor.sh, which refuses unknown check names"
