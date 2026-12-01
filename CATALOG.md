@@ -119,7 +119,7 @@ code samples unrelated to shipping (SKILL 13.md), project-specific marketing cop
 
 ## Remaining gaps
 
-- **Never run for real:** Developer ID signing, Apple's notary service, a GitHub release, an App Store upload, a real Xcode export, and Gatekeeper (`spctl`) assessment. `tests/run-all.sh` covers everything else with stubs.
+- **Never run for real:** Developer ID signing, Apple's notary service, a GitHub release, an App Store upload, a real Xcode export, and Gatekeeper (`spctl`) assessment.
 - **asc CLI:** optional, through `scripts/app-store-connect.sh` (capability check, store metadata); the capability check and the metadata plan ran read-only against a real app, `metadata --apply` never ran. Guide 06 troubleshooting covers notarytool only.
 - **Deliberately not adopted:** the `ditto --norsrc` variant (`--sequesterRsrc` is used everywhere; it survives `unzip`).
 - **Dropped:** the GitHub branch strategy and issue templates from `github-setup.md`; Windows/Linux signing; AppKit/SwiftUI samples unrelated to shipping; project marketing copy.

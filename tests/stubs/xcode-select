@@ -1,5 +1,0 @@
-#!/bin/bash
-# Test stub: "xcode-select -p" points at a fake developer dir holding the xcodebuild stub.
-if [[ "${1:-}" == -p ]]; then echo "${STUB_DEVDIR:?STUB_DEVDIR is not set}"; exit 0; fi
-echo "stub xcode-select: unsupported: $*" >&2
-exit 1

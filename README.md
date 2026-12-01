@@ -34,7 +34,6 @@ Script interfaces: `CONTRACT.md`.
 | `.github/workflows/release.yml`, `preflight.yml`, `ios.yml` | reusable (`workflow_call`) macOS release, secrets preflight and iOS App Store build; the release runs `scripts/release.sh` step by step. `lint.yml` checks this repository |
 | `templates/` | ExportOptions (developer-id, app-store), entitlements (developer-id, app-store), DMG AppleScript |
 | `release.env.example` | every variable the scripts read, documented; secrets and `RELEASE_ENV` as commented environment-only entries |
-| `tests/run-all.sh` | offline regression suite (stubs for codesign/xcrun/gh/xcodebuild; no credentials, no network) |
 | `skills/macos-release/` | agent skill; `references/`, `scripts/`, `templates/`, `ci/` are symlinks (install with `cp -RL`) |
 
 ## Quick start
@@ -78,7 +77,7 @@ jobs:
 
 ## Status
 
-`tests/run-all.sh` passes (195 checks, macOS bash 3.2). All scripts pass shellcheck; workflows pass actionlint and zizmor (`lint.yml`).
+All scripts pass shellcheck; workflows pass actionlint and zizmor (`lint.yml`).
 
 Run for real: the iOS path on a Capacitor 8 app (prepare-ios → build-app --platform ios → upload-app-store
 --validate-only, accepted by App Store Connect) and `prepare-ios.sh --stack expo` on an Expo 58 app. Not yet run

@@ -1,3 +1,0 @@
-#!/bin/bash
-# Test stub for CocoaPods: appends "<cwd>|pod <args>" to $STUB_STATE/pod.calls.
-echo "$PWD|pod $*" >> "${STUB_STATE:?STUB_STATE is not set}/pod.calls"

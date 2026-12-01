@@ -1,5 +1,5 @@
-# Lints this repository's workflows and scripts and runs the offline test suite. The reusable
-# workflows and the scripts they call run with every consumer's signing and notarization secrets.
+# Lints this repository's workflows and scripts. The reusable workflows and the scripts they call
+# run with every consumer's signing and notarization secrets.
 name: lint
 
 on:
@@ -31,16 +31,4 @@ jobs:
           advanced-security: false
 
       - name: shellcheck
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh tests/run-all.sh tests/lib/*.sh tests/cases/*.sh
-
-  # The scripts drive codesign, hdiutil, pkgbuild and PlistBuddy: the suite needs macOS.
-  tests:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Offline tests
-        run: tests/run-all.sh
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh

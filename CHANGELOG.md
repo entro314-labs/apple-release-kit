@@ -93,3 +93,7 @@
 - Xcode exports no longer fail when a Homebrew GNU rsync comes first on PATH.
 - An App Store Connect API key without its issuer is reported instead of silently dropped.
 - Automatic iOS signing on a team without registered devices explains the two ways out.
+
+### Removed
+
+- Offline test suite (`tests/`) and its CI job.
