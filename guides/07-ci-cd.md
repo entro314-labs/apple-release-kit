@@ -335,12 +335,15 @@ needs and its own timeout.
 | 11 | `github-release` | Draft on the pushed tag (`--verify-tag`), upload, verify digests, publish; Latest only when no published stable release is newer |
 | 12 | `appcast` (Sparkle) → `verify-published` | The feed goes out after the asset is public; then the published bytes are downloaded and verified |
 | 13 | Tap dispatch (optional, Latest only) | `repository_dispatch` with tag, version, asset, sha256. Remembers the existing run IDs first and waits for the first new one with `gh run watch --exit-status`. |
-| 14 | Rollback | Only if the published release failed verification and no feed item points at it: reverts it to a draft. A failed tap run leaves a verified release up. |
+| 14 | Rollback | Only non-Sparkle releases revert to draft on verification failure. Sparkle failures trigger a live feed check and keep the download public for reconciliation. A failed tap run leaves a verified release up. |
 | 15 | Alert issue | Always the last step. Creates the `release-alert` label if needed and comments on an open issue for the same tag instead of opening a duplicate. |
 
 More rules:
 
-- `concurrency: macos-release-<repo>-<tag>` with `cancel-in-progress: false`. A cancelled upload leaves a half-replaced release.
+- All tags queue under `macos-release-<repo>` with `queue: max` and `cancel-in-progress: false`.
+  Use one caller repository per Sparkle feed. The queue covers the live read, build
+  selection, publication and verification. Independent repositories and local runs
+  cannot share that GitHub queue.
 - Steps that need secrets get them through `env:`, never through `${{ }}` inside `run:`. The tag and other
   inputs also reach scripts only through `env:` (no script injection).
 - Asset names: GitHub rewrites spaces and some other characters in uploaded file names. Build names without

@@ -43,7 +43,9 @@ release-kit prerelease --preid beta && scripts/release.sh run   # v1.5.0-beta.0:
 
 - **Markers + persisted values on disk.** A resumed run skips the step that computed a value, so the
   values (build, commit, signature, length, sha256, enclosure URL) live in files, not shell variables.
-  A missing value names the step to re-run (`--from STEP`).
+  A forced step clears its marker and affected downstream markers before running.
+  Stored values require a completed producer. If a step fails, use `--from STEP`
+  or resume the same release. Rechecking notes preserves the build.
 - **Gates are conditions, not prompts.** Print what to do and exit with a distinct code (3); the same
   command continues. No `read -p` anywhere: prompts break CI and unattended runs. Unattended runs need
   explicit opt-ins (`RELEASE_NOTES_REVIEWED=1`, accepted only for notes taken from the tag annotation).

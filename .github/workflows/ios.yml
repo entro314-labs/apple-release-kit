@@ -128,7 +128,15 @@ jobs:
             *) echo "::error::stack must be capacitor, expo, react-native or xcode, not '$STACK'"; exit 1 ;;
           esac
           case "$UPLOAD" in testflight|validate|none) ;; *) echo "::error::upload must be testflight, validate or none, not '$UPLOAD'"; exit 1 ;; esac
-          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          git check-ref-format "refs/tags/$TAG"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | [.type,.sha] | @tsv')"
+          read -r kind tag_sha <<< "$ref"
+          echo "TAG_OBJECT=$tag_sha" >> "$GITHUB_ENV"
+          while [[ "$kind" == tag ]]; do
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.object | [.type,.sha] | @tsv')"
+            read -r kind tag_sha <<< "$ref"
+          done
+          [[ "$kind" == commit && "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
           {
             echo "TAG_SHA=$tag_sha"
             echo "OUT=$RUNNER_TEMP/ios-build"
@@ -272,6 +280,14 @@ jobs:
             ${{ runner.temp }}/ios-build/logs
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Recheck source tag
+        if: inputs.upload != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" == "$TAG_OBJECT" ]] || { echo "::error::Source tag changed"; exit 1; }
 
       - name: App Store Connect
         if: inputs.upload != 'none'

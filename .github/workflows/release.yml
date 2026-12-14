@@ -112,7 +112,8 @@ jobs:
     environment: ${{ inputs.environment }}
     timeout-minutes: 180
     concurrency:
-      group: macos-release-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+      group: macos-release-${{ github.repository }}
+      queue: max
       # Never cancel a release half-way through an upload.
       cancel-in-progress: false
     permissions:
@@ -143,7 +144,15 @@ jobs:
             || { echo "::error::'$TAG' is not a release tag (TAG_PREFIX + version)"; exit 1; }
           # Every later step uses this SHA, never the tag name: a tag moved during the run cannot
           # swap the code after the trust guard.
-          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          git check-ref-format "refs/tags/$TAG"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | [.type,.sha] | @tsv')"
+          read -r kind tag_sha <<< "$ref"
+          echo "TAG_OBJECT=$tag_sha" >> "$GITHUB_ENV"
+          while [[ "$kind" == tag ]]; do
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.object | [.type,.sha] | @tsv')"
+            read -r kind tag_sha <<< "$ref"
+          done
+          [[ "$kind" == commit && "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
           {
             echo "TAG_SHA=$tag_sha"
             # Outside the checkout: release.sh state, logs and artifacts.
@@ -203,9 +212,9 @@ jobs:
           echo "::add-mask::$auth"
           git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $auth" \
             fetch --quiet --force origin "+refs/tags/$TAG:refs/tags/$TAG"
-          [[ "$(git rev-parse "$TAG^{commit}")" == "$TAG_SHA" ]] \
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$TAG_SHA" ]] \
             || { echo "::error::tag $TAG no longer points at $TAG_SHA"; exit 1; }
-          [[ "$(git cat-file -t "$TAG")" == tag ]] \
+          [[ "$(git cat-file -t "refs/tags/$TAG")" == tag ]] \
             || echo "::warning::$TAG is a lightweight tag: it carries no notes, so the notes gate will stop the run (tag with release-kit)"
 
       - name: Load release configuration
@@ -355,6 +364,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Recheck source tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" == "$TAG_OBJECT" ]] || { echo "::error::Source tag changed"; exit 1; }
+
       - name: GitHub release
         id: github_release
         working-directory: app
@@ -435,15 +451,30 @@ jobs:
             echo "::error::tap run $run_id failed; the release itself is published and verified"; exit 1
           fi
 
-      # Only when the published release failed its own checks and no feed item points at it (no
-      # Sparkle feed, or the feed step did not succeed): unpublishing under a live feed item would
-      # break every update.
+      # The publisher can write the feed and still exit nonzero. Even a negative
+      # read may be cached, so keep Sparkle downloads available for reconciliation.
+      - name: Reconcile live Sparkle feed
+        if: failure() && steps.github_release.outcome == 'success' && steps.verify_published.outcome != 'success' && env.SPARKLE == '1'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          source "$KIT/lib/common.sh"
+          load_env "$RELEASE_ENV"
+          vars="$RELEASE_DIR/$TAG/state/vars"
+          live="$RUNNER_TEMP/live-after-failure.xml"
+          if curl -fsSL --max-time 60 -H 'Cache-Control: no-cache' "$APPCAST_URL" -o "$live" &&
+             python3 "$KIT/appcast.py" check --appcast "$live" --build "$(cat "$vars/build")" --url "$(cat "$vars/enclosure")" --length "$(cat "$vars/len")" --signature "$(cat "$vars/sig")"; then
+            echo "::warning::Live feed advertises $TAG. Keeping the download public."
+          else
+            echo "::warning::Feed state uncertain. Keeping $TAG public. Reconcile $APPCAST_URL before retrying."
+          fi
+
       - name: Roll back (unpublish to draft)
         id: rollback
         if: >-
           failure() && steps.github_release.outcome == 'success' &&
           steps.verify_published.outcome != 'success' &&
-          (env.SPARKLE != '1' || steps.appcast.outcome != 'success')
+          env.SPARKLE == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -461,7 +492,7 @@ jobs:
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           body="Release $TAG failed: $url
           Step outcomes: $OUTCOMES
-          A draft release stays hidden from users; fix the cause and re-run the workflow."
+          Check the release visibility and live feed before retrying. Sparkle downloads are retained on feed or verification failure."
           gh label create release-alert --color B60205 --description "Automated release failure" --force
           existing="$(gh issue list --label release-alert --state open --search "$TAG in:title" --json number --jq '.[0].number // empty')"
           if [[ -n "$existing" ]]; then

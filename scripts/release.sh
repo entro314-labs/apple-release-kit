@@ -49,12 +49,11 @@ source "$HERE/lib/sparkle.sh"
 
 STEPS=(preflight bump notes build verify-app notarize-app dmg notarize-dmg sparkle-sign
        github-release appcast verify-published archive)
-# Steps that create or change artifact bytes (bump: the build number inside them): running one
-# invalidates every later marker.
-ARTIFACT_STEPS=" bump build notarize-app dmg notarize-dmg sparkle-sign "
+# Rerunning a producer invalidates every later stage, except for notes (below).
+CASCADE_STEPS=" bump build verify-app notarize-app dmg notarize-dmg sparkle-sign github-release appcast verify-published "
 # Steps whose output only the publishing steps consume: running one invalidates those.
 PUBLISH_INPUT_STEPS=" notes "
-PUBLISH_STEPS="github-release appcast verify-published"
+PUBLISH_STEPS="github-release appcast verify-published archive"
 EXIT_GATE=3
 SENTINEL="RELEASE-NOTES-DRAFT"
 
@@ -100,6 +99,7 @@ var_set() { printf '%s' "$2" > "$STATE/vars/$1"; }
 var_get() { if [[ -f "$STATE/vars/$1" ]]; then cat "$STATE/vars/$1"; fi; }
 # var_req NAME STEP — put NAME's value in REPLY or die naming the step that produces it.
 var_req() {
+    step_done "$2" || die "missing '$1' from step '$2' — rerun with --from $2"
     REPLY="$(var_get "$1")"
     [[ -n "$REPLY" ]] || die "missing '$1' from step '$2' — rerun with --from $2"
 }
@@ -214,7 +214,7 @@ step_preflight() {
 step_bump() {
     local published="0" build head tagc offset="${BUILD_NUMBER_OFFSET:-0}"
     head="$(git rev-parse HEAD)"
-    tagc="$(git rev-parse "$TAG^{commit}")"
+    tagc="$(git rev-parse "refs/tags/$TAG^{commit}")"
     [[ "$tagc" == "$head" ]] || die "tag $TAG is at $tagc, not at HEAD ($head): check out the tagged commit"
     if (( SPARKLE )) && [[ -f "$APPCAST_FILE" ]]; then
         run_child python3 "$HERE/appcast.py" max-build --appcast "$APPCAST_FILE"
@@ -251,7 +251,7 @@ step_bump() {
 notes_seed() {
     local file="$1" hint="$2" notes="" prev
     # release-kit writes the notes into the annotated tag; a signed tag appends its signature.
-    if [[ "$(git cat-file -t "$TAG" 2>/dev/null)" == tag ]]; then
+    if [[ "$(git cat-file -t "refs/tags/$TAG" 2>/dev/null)" == tag ]]; then
         notes="$(git tag -l --format='%(contents)' "$TAG" | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d')"
     fi
     {
@@ -263,7 +263,8 @@ notes_seed() {
         else
             # A lightweight tag carries no notes: start from the commits instead.
             var_set notes_source git
-            prev="$(var_get prev_tag)"
+            prev=""
+            if step_done bump; then prev="$(var_get prev_tag)"; fi
             printf '### Changes\n\n'
             if [[ -n "$prev" ]]; then
                 git log --no-merges --pretty='- %s' "$prev..HEAD"
@@ -431,6 +432,8 @@ step_github_release() {
     name="$(basename "$dmg")"
     url="https://github.com/$GH_REPO/releases/download/$TAG/$name"
     [[ "$(sha256_of "$dmg")" == "$sha" ]] || die "$name changed after sparkle-sign; rerun with --from sparkle-sign"
+    step_done notes || die "notes have not passed review — rerun with --only notes"
+    step_done verify-app || die "app verification incomplete — rerun with --from verify-app"
     release_body; body="$REPLY"
 
     if (( DRY_RUN )); then
@@ -610,6 +613,8 @@ step_verify_published() {
 step_archive() {
     if (( DRY_RUN )); then log "dry run: not archiving (reference copies are never rehearsal builds)"; return 0; fi
     if [[ -z "${ARCHIVE_DIR:-}" ]]; then warn "ARCHIVE_DIR unset: no reference copy kept (CI keeps the release assets only)"; return 0; fi
+    step_done verify-published || die "release verification incomplete — rerun with --from verify-published"
+    var_req enclosure github-release
     local app dmg dest sha d
     var_req app build; app="$REPLY"
     var_req dmg dmg; dmg="$REPLY"
@@ -657,15 +662,17 @@ run_pipeline() {
             continue
         fi
         log "step: $s"
-        "step_${s//-/_}"
-        mark_done "$s"
-        if [[ "$ARTIFACT_STEPS" == *" $s "* ]]; then clear_after "$s"; fi
+        clear_step "$s"
+        if [[ "$CASCADE_STEPS" == *" $s "* ]]; then clear_after "$s"; fi
         if [[ "$PUBLISH_INPUT_STEPS" == *" $s "* ]]; then
             local p; for p in $PUBLISH_STEPS; do clear_step "$p"; done
         fi
+        "step_${s//-/_}"
+        mark_done "$s"
     done
     if [[ -n "$ONLY_STEP" ]]; then ok "step $ONLY_STEP complete"; else ok "release $VERSION: all steps complete"; fi
-    local dmg; dmg="$(var_get dmg)"
+    local dmg=""
+    if step_done dmg; then dmg="$(var_get dmg)"; fi
     if [[ -n "$dmg" ]]; then printf '%s\n' "$dmg"; fi
     return 0
 }
@@ -673,7 +680,8 @@ run_pipeline() {
 cmd_status() {
     local s mode=""
     (( DRY_RUN )) && mode=" [dry-run state]"
-    local build; build="$(var_get build)"
+    local build=""
+    if step_done bump; then build="$(var_get build)"; fi
     printf '\n  %s %s (build %s)%s\n\n' "$APP_NAME" "$VERSION" "${build:-not chosen yet}" "$mode" >&2
     for s in "${STEPS[@]}"; do
         if step_done "$s"; then printf '  done  %-17s %s\n' "$s" "$(cat "$(marker "$s")")" >&2
