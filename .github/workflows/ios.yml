@@ -262,6 +262,7 @@ jobs:
         run: '"$KIT/app-store-connect.sh" capabilities --entitlements "$ENTITLEMENTS_FILE"'
 
       - name: Archive and export the .ipa
+        id: build
         timeout-minutes: 60
         working-directory: app
         run: |
@@ -270,6 +271,7 @@ jobs:
           echo "IPA=${out##*$'\n'}" >> "$GITHUB_ENV"
 
       - name: Keep the .ipa, symbols and logs
+        id: artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -290,6 +292,7 @@ jobs:
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" == "$TAG_OBJECT" ]] || { echo "::error::Source tag changed"; exit 1; }
 
       - name: App Store Connect
+        id: publish
         if: inputs.upload != 'none'
         timeout-minutes: 60
         working-directory: app
@@ -305,3 +308,29 @@ jobs:
         if: always() && steps.keychain.outcome != '' && steps.keychain.outcome != 'skipped'
         working-directory: app
         run: '"$KIT/ci-keychain.sh" cleanup'
+
+      - name: iOS release summary
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          BUILT: ${{ steps.build.outcome }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+          STORE: ${{ steps.publish.outcome }}
+          UPLOAD: ${{ inputs.upload }}
+        run: |
+          {
+            printf '### iOS release (%s)\n\n' "$RESULT"
+            printf -- '- IPA export — %s\n' "$BUILT"
+            if [[ "$BUILT" == success ]]; then printf -- '- Version — %s (%s)\n' "$VERSION" "$BUILD"; fi
+            printf -- '- Run artifact ID — %s\n' "${ARTIFACT_ID:-unavailable}"
+            case "$UPLOAD:$STORE" in
+              none:*) echo '- Build only. App Store Connect skipped.' ;;
+              validate:success) echo '- App Store Connect validated the IPA. No upload requested.' ;;
+              testflight:success)
+                echo '- TestFlight build uploaded and processed.'
+                if [[ "$RESULT" != success ]]; then echo '- Check cleanup before retrying. The upload completed.'; fi ;;
+              validate:failure|validate:cancelled) echo '- App Store Connect validation unconfirmed. No upload requested.' ;;
+              testflight:failure|testflight:cancelled) echo '- Upload or processing unconfirmed. Check App Store Connect before retrying.' ;;
+              *) echo '- App Store Connect skipped.' ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
